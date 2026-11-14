@@ -191,6 +191,8 @@ class PDFView(Gtk.ScrolledWindow):
         self._rebuild_count = 0
 
         self.current_page_index = 0
+        self.page_order = []
+        self._page_order_dirty = False
 
         self.sidebar = None
         self.is_dual_mode = False
@@ -239,7 +241,8 @@ class PDFView(Gtk.ScrolledWindow):
             for i in range(self._n_pages):
                 self.page_slots.append(PageSlot(i, self._default_w, self._default_h))
 
-
+            self.page_order = list(range(self._n_pages))
+            self._page_order_dirty = False
 
             self._recompute_page_offsets()
             self._setup_page_box()
@@ -313,20 +316,20 @@ class PDFView(Gtk.ScrolledWindow):
             self.page_box.remove(child)
             child = nc
 
-        # Rebuild layout
+        # Rebuild layout in page_slots order (may differ from physical page order after reorder)
         if self.is_dual_mode:
             i = 0
             while i < len(self.page_slots):
                 row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=20)
                 row.set_halign(Gtk.Align.CENTER)
-                row.append(self._active_containers[i])
+                row.append(self._active_containers[self.page_slots[i].page_number])
                 if i + 1 < len(self.page_slots):
-                    row.append(self._active_containers[i + 1])
+                    row.append(self._active_containers[self.page_slots[i + 1].page_number])
                 self.page_box.append(row)
                 i += 2
         else:
-            for idx in sorted(self._active_containers.keys()):
-                self.page_box.append(self._active_containers[idx])
+            for slot in self.page_slots:
+                self.page_box.append(self._active_containers[slot.page_number])
 
     def _recompute_page_offsets(self):
         spacing = 10
@@ -374,16 +377,15 @@ class PDFView(Gtk.ScrolledWindow):
         load_buffer = 2  # Extra pages to keep loaded beyond visible range
         unload_beyond = 10  # Unload pages this far from visible range
 
-        for idx, container in self._active_containers.items():
-            in_range = start_idx <= idx < end_idx
-            in_buffer = (start_idx - load_buffer) <= idx < (end_idx + load_buffer)
-            far_away = idx < (start_idx - unload_beyond) or idx >= (end_idx + unload_beyond)
+        for visual_idx, slot in enumerate(self.page_slots):
+            container = self._active_containers[slot.page_number]
+            in_range = start_idx <= visual_idx < end_idx
+            in_buffer = (start_idx - load_buffer) <= visual_idx < (end_idx + load_buffer)
+            far_away = visual_idx < (start_idx - unload_beyond) or visual_idx >= (end_idx + unload_beyond)
 
             if in_range or in_buffer:
-                # Update scale for visible/buffer pages
                 container.update_scale(self.scale)
             elif far_away and container.is_loaded:
-                # Unload distant pages to free memory
                 container.unload()
 
         self._visible_range = (start_idx, end_idx)
@@ -626,9 +628,12 @@ class PDFView(Gtk.ScrolledWindow):
         tool_name = getattr(self, 'tool_name', None)
         start, end = self._visible_range
 
-        # Find the first unloaded container in visible range
+        # Find the first unloaded container in visible range (by visual position)
         for i in range(start, end):
-            container = self._active_containers.get(i)
+            if i >= len(self.page_slots):
+                break
+            page_num = self.page_slots[i].page_number
+            container = self._active_containers.get(page_num)
             if container and not container.is_loaded and not container.is_loading:
                 container.load_async(tool_name)
                 # Fast gap for initial batch, normal gap for scrolling
@@ -695,6 +700,26 @@ class PDFView(Gtk.ScrolledWindow):
 
         if enabled:
             GLib.timeout_add(100, self._fit_two_pages)
+
+    def reorder_pages(self, new_order):
+        """Apply a new page order (list of original page numbers by visual position)."""
+        if new_order == self.page_order:
+            return
+        self.page_order = list(new_order)
+        self.page_slots = [
+            PageSlot(page_num, self._active_containers[page_num].base_w,
+                     self._active_containers[page_num].base_h)
+            for page_num in new_order
+        ]
+        self._suppress_scroll = True
+        self._rebuild_page_box_layout()
+        self._recompute_page_offsets()
+        self._visible_range = (0, 0)
+        self._process_lazy_load()
+        self._suppress_scroll = False
+        self._page_order_dirty = True
+        if self.store.on_dirty_changed:
+            GLib.idle_add(self.store.on_dirty_changed, True)
 
     def set_continuous_scroll(self, enabled):
         if self.is_continuous == enabled:
