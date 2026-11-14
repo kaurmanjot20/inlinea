@@ -449,6 +449,11 @@ class InlineaWindow(Adw.ApplicationWindow):
         page.set_title("New Tab")
         self.tab_view.set_selected_page(page)
 
+    def _make_dirty_callback(self, page, view):
+        def on_dirty_changed(is_dirty):
+            self.update_tab_status(page, is_dirty or getattr(view, '_page_order_dirty', False))
+        return on_dirty_changed
+
     def open_pdf_tab(self, file):
         new_file_path = file.get_path()
         if new_file_path:
@@ -461,27 +466,34 @@ class InlineaWindow(Adw.ApplicationWindow):
                         return
 
         pdf_view = PDFView(file)
-        
+
         if self.active_tool_name:
             pdf_view.set_tool(self.active_tool_name)
-        
+
         page = self.tab_view.append(pdf_view)
         page.set_title(file.get_basename())
         page.set_icon(None)
-        
-        def on_dirty_changed(is_dirty):
-            self.update_tab_status(page, is_dirty)
-            
-        pdf_view.store.on_dirty_changed = on_dirty_changed
+
+        pdf_view.store.on_dirty_changed = self._make_dirty_callback(page, pdf_view)
         pdf_view.connect('document-loaded', self.on_pdf_document_loaded)
-        
+
         self.tab_view.set_selected_page(page)
         SessionManager.get().schedule_save()
 
+    def _attach_sidebar(self, view):
+        """Create a ThumbnailSidebar for a PDFView and wire all signals."""
+        sidebar = ThumbnailSidebar()
+        sidebar.connect('page-selected', self.on_sidebar_page_selected)
+        sidebar.connect('pages-reordered', self._on_pages_reordered, view)
+        view.sidebar = sidebar
+        return sidebar
+
+    def _on_pages_reordered(self, sidebar, new_order, view):
+        view.reorder_pages(new_order)
+
     def on_pdf_document_loaded(self, view):
         if not hasattr(view, 'sidebar') or not view.sidebar:
-            view.sidebar = ThumbnailSidebar()
-            view.sidebar.connect('page-selected', self.on_sidebar_page_selected)
+            self._attach_sidebar(view)
             GLib.timeout_add(3000, self._deferred_sidebar_load, view)
             
         self.update_header_info(view)
@@ -537,13 +549,16 @@ class InlineaWindow(Adw.ApplicationWindow):
         if not selected_page: return
         view = selected_page.get_child()
         if not hasattr(view, 'store') or not hasattr(view, 'file'): return
-        
+
         src = view.file.get_path()
+        page_order = getattr(view, 'page_order', None) or None
         try:
-            view.store.save_to_pdf(src, src)
+            view._page_order_dirty = False
+            view.store.save_to_pdf(src, src, page_order=page_order)
             toast = Adw.Toast.new(f"Saved {view.file.get_basename()}")
             self.toast_overlay.add_toast(toast)
         except Exception:
+            view._page_order_dirty = bool(page_order and page_order != list(range(len(page_order))))
             toast = Adw.Toast.new("Save Failed")
             self.toast_overlay.add_toast(toast)
 
@@ -571,19 +586,28 @@ class InlineaWindow(Adw.ApplicationWindow):
         except Exception:
             pass
         
+        page_order = getattr(view, 'page_order', None) or None
+
         def on_response(d, response):
             if response == Gtk.ResponseType.ACCEPT:
                 file = d.get_file()
                 path = file.get_path()
+                is_overwrite = (path == view.file.get_path())
                 try:
-                    view.store.save_to_pdf(view.file.get_path(), path)
+                    if is_overwrite:
+                        view._page_order_dirty = False
+                    view.store.save_to_pdf(view.file.get_path(), path, page_order=page_order)
                     toast = Adw.Toast.new(f"Saved to {file.get_basename()}")
                     self.toast_overlay.add_toast(toast)
-                except Exception as e:
+                except Exception:
+                    if is_overwrite:
+                        view._page_order_dirty = bool(
+                            page_order and page_order != list(range(len(page_order)))
+                        )
                     toast = Adw.Toast.new("Save Failed")
                     self.toast_overlay.add_toast(toast)
             d.destroy()
-            
+
         dialog.connect("response", on_response)
         dialog.show()
 
@@ -612,13 +636,15 @@ class InlineaWindow(Adw.ApplicationWindow):
         except Exception:
             pass
         
+        page_order = getattr(view, 'page_order', None) or None
+
         def on_response(d, response):
             if response == Gtk.ResponseType.ACCEPT:
                 file = d.get_file()
                 path = file.get_path()
-                
+
                 from inlinea.document.export import export_flattened_pdf
-                success = export_flattened_pdf(view.file.get_path(), view.store, path)
+                success = export_flattened_pdf(view.file.get_path(), view.store, path, page_order=page_order)
                 
                 
                 if success:
@@ -676,9 +702,7 @@ class InlineaWindow(Adw.ApplicationWindow):
         view = page.get_child()
         if isinstance(view, PDFView):
             if not getattr(view, 'sidebar', None) and view.document:
-                view.sidebar = ThumbnailSidebar()
-                view.sidebar.connect('page-selected', self.on_sidebar_page_selected)
-                # Deferred: will be loaded later to avoid blocking the main loop
+                self._attach_sidebar(view)
                 GLib.timeout_add(3000, self._deferred_sidebar_load, view)
                 
             if getattr(view, 'sidebar', None):
@@ -937,9 +961,7 @@ class InlineaWindow(Adw.ApplicationWindow):
         view = page.get_child()
         if isinstance(view, PDFView):
             # Rebind dirty-change callback to update THIS window's tab title
-            def on_dirty_changed(is_dirty):
-                self.update_tab_status(page, is_dirty)
-            view.store.on_dirty_changed = on_dirty_changed
+            view.store.on_dirty_changed = self._make_dirty_callback(page, view)
             
             # Reconnect document-loaded signal to this window
             # First disconnect any existing handler from the old window
@@ -1194,8 +1216,11 @@ class InlineaWindow(Adw.ApplicationWindow):
                     if hasattr(view, 'store') and hasattr(view, 'file'):
                         try:
                             src = view.file.get_path()
-                            view.store.save_to_pdf(src, src)
+                            po = getattr(view, 'page_order', None) or None
+                            view._page_order_dirty = False
+                            view.store.save_to_pdf(src, src, page_order=po)
                         except Exception:
+                            view._page_order_dirty = True
                             failed_pages.append(page)
 
                 if failed_pages:
