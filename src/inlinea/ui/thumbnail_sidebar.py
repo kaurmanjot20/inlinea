@@ -21,7 +21,8 @@ class ThumbnailObject(GObject.Object):
 
 class ThumbnailSidebar(Gtk.Box):
     __gsignals__ = {
-        'page-selected': (GObject.SignalFlags.RUN_FIRST, None, (int,))
+        'page-selected': (GObject.SignalFlags.RUN_FIRST, None, (int,)),
+        'pages-reordered': (GObject.SignalFlags.RUN_FIRST, None, (GObject.TYPE_PYOBJECT,)),
     }
 
     def __init__(self):
@@ -104,27 +105,47 @@ class ThumbnailSidebar(Gtk.Box):
         box.set_margin_bottom(4)
         box.set_margin_start(4)
         box.set_margin_end(4)
-        
+
         da = Gtk.DrawingArea()
-        da.set_size_request(60, 80) 
+        da.set_size_request(60, 80)
         da.set_halign(Gtk.Align.CENTER)
-        
+
         label = Gtk.Label()
         label.set_css_classes(["caption"])
-        
+
         box.append(da)
         box.append(label)
-        
+
+        # Store a reference to the live list_item so prepare() can read position
+        box._list_item = None
+
+        # Drag source: provides this item's visual position as an int
+        source = Gtk.DragSource(actions=Gdk.DragAction.MOVE)
+        source.connect('prepare', self._on_drag_prepare)
+        source.connect('drag-begin', self._on_drag_begin)
+        source.connect('drag-end', self._on_drag_end)
+        box.add_controller(source)
+
+        # Drop target: accepts an int (source visual position)
+        target = Gtk.DropTarget.new(GObject.TYPE_INT, Gdk.DragAction.MOVE)
+        target.connect('drop', self._on_drag_drop)
+        target.connect('motion', self._on_drag_motion)
+        target.connect('leave', self._on_drag_leave)
+        box.add_controller(target)
+
         list_item.set_child(box)
 
     def on_bind(self, factory, list_item):
         box = list_item.get_child()
         if not box:
-            return 
-            
+            return
+
+        # Keep the live list_item reference so drag prepare can read position
+        box._list_item = list_item
+
         da = box.get_first_child()
         label = da.get_next_sibling()
-        
+
         thumbnail_obj = list_item.get_item()
         thumbnail_obj._bound = True
         
@@ -189,14 +210,14 @@ class ThumbnailSidebar(Gtk.Box):
         item = list_item.get_item()
         if item:
             item._bound = False
-            # Cancel pending render but keep the cached surface
             if item._render_token:
                 item._render_token[0] = True
                 item._render_token = None
 
-        # Clear draw func
         box = list_item.get_child()
         if box:
+            box._list_item = None
+            box.remove_css_class('thumbnail-drag-over')
             da = box.get_first_child()
             if da:
                 da.set_draw_func(None)
@@ -208,3 +229,67 @@ class ThumbnailSidebar(Gtk.Box):
         else:
             c.set_source_rgb(0.92, 0.92, 0.92)
             c.paint()
+
+    # --- Drag-and-Drop ---
+
+    def _on_drag_prepare(self, source, x, y):
+        widget = source.get_widget()
+        list_item = getattr(widget, '_list_item', None)
+        if list_item is None:
+            return None
+        pos = list_item.get_position()
+        value = GObject.Value()
+        value.init(GObject.TYPE_INT)
+        value.set_int(pos)
+        return Gdk.ContentProvider.new_for_value(value)
+
+    def _on_drag_begin(self, source, drag):
+        widget = source.get_widget()
+        if widget:
+            widget.add_css_class('thumbnail-dragging')
+
+    def _on_drag_end(self, source, drag, delete_data):
+        widget = source.get_widget()
+        if widget:
+            widget.remove_css_class('thumbnail-dragging')
+
+    def _on_drag_motion(self, target, x, y):
+        widget = target.get_widget()
+        if widget:
+            widget.add_css_class('thumbnail-drag-over')
+        return Gdk.DragAction.MOVE
+
+    def _on_drag_leave(self, target):
+        widget = target.get_widget()
+        if widget:
+            widget.remove_css_class('thumbnail-drag-over')
+
+    def _on_drag_drop(self, target, value, x, y):
+        widget = target.get_widget()
+        if widget:
+            widget.remove_css_class('thumbnail-drag-over')
+
+        list_item = getattr(widget, '_list_item', None) if widget else None
+        if list_item is None:
+            return False
+
+        src_pos = int(value)
+        dst_pos = list_item.get_position()
+
+        if src_pos == dst_pos:
+            return True
+
+        self._do_reorder(src_pos, dst_pos)
+        return True
+
+    def _do_reorder(self, src_pos, dst_pos):
+        n = self.store.get_n_items()
+        if src_pos < 0 or src_pos >= n or dst_pos < 0 or dst_pos >= n:
+            return
+
+        item = self.store.get_item(src_pos)
+        self.store.remove(src_pos)
+        self.store.insert(dst_pos, item)
+
+        new_order = [self.store.get_item(i).page_number for i in range(self.store.get_n_items())]
+        self.emit('pages-reordered', new_order)

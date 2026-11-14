@@ -59,3 +59,13 @@
     border: none;
     box-shadow: none;
 }
+
+.thumbnail-drag-over {
+    outline: 2px solid @accent_bg_color;
+    outline-offset: -2px;
+    border-radius: 4px;
+}
+
+.thumbnail-dragging {
+    opacity: 0.5;
+}
