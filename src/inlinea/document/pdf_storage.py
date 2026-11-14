@@ -1,4 +1,7 @@
 
+import os
+import shutil
+import tempfile
 import fitz  # PyMuPDF
 from typing import List, Tuple
 import json
@@ -188,12 +191,31 @@ def save_annotations_to_pdf(
 
     # Phase 4: Save.
     # Incremental save is unreliable after page reorder, so use a full save in that case.
-    if page_reordered or output_path != source_path:
-        doc.save(output_path, garbage=4, deflate=True)
-    else:
-        doc.save(doc.name, incremental=True, encryption=fitz.PDF_ENCRYPT_KEEP)
-
-    doc.close()
+    # PyMuPDF refuses a non-incremental save onto the file it has open, so when
+    # overwriting the source with a full save, write to a temp file in the same
+    # directory and atomically replace the original.
+    try:
+        if not page_reordered and output_path == source_path:
+            doc.save(doc.name, incremental=True, encryption=fitz.PDF_ENCRYPT_KEEP)
+        elif os.path.abspath(output_path) == os.path.abspath(source_path):
+            fd, tmp_path = tempfile.mkstemp(
+                suffix='.pdf', dir=os.path.dirname(os.path.abspath(output_path))
+            )
+            os.close(fd)
+            try:
+                doc.save(tmp_path, garbage=4, deflate=True)
+                doc.close()
+                shutil.copymode(source_path, tmp_path)
+                os.replace(tmp_path, output_path)
+            except BaseException:
+                if os.path.exists(tmp_path):
+                    os.unlink(tmp_path)
+                raise
+        else:
+            doc.save(output_path, garbage=4, deflate=True)
+    finally:
+        if not doc.is_closed:
+            doc.close()
 
 
 def _add_markup_annot(page, ann: Annotation, fitz_type: int, rgb: tuple):
