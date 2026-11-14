@@ -1,7 +1,8 @@
 import gi
 gi.require_version('Gtk', '4.0')
 gi.require_version('Adw', '1')
-from gi.repository import Gtk, Gdk, Gio, GObject, Adw, GLib
+gi.require_version('Graphene', '1.0')
+from gi.repository import Gtk, Gdk, Gio, GObject, Adw, GLib, Graphene
 
 from inlinea.document.engine import dispatch_render_job, RenderContext, RenderPriority
 import cairo
@@ -49,13 +50,16 @@ class ThumbnailSidebar(Gtk.Box):
         self.grid_view.set_max_columns(1)
         self.grid_view.set_min_columns(1)
         self.grid_view.set_single_click_activate(True)
+        self.grid_view.add_css_class('thumbnail-grid')
         self.grid_view.connect("activate", self.on_activate)
 
         self.scrolled.set_child(self.grid_view)
 
         # Drag state
         self._drag_source_box = None
-        self._drag_hover_box = None
+        # Current insertion indicator: (box, side) where side is 'before'/'after'
+        self._drag_insert_box = None
+        self._drag_insert_side = None
 
         # DragSource and DropTarget live on the grid_view, NOT on individual item
         # boxes. Placing them on item children is unreliable because GTK4's internal
@@ -68,6 +72,8 @@ class ThumbnailSidebar(Gtk.Box):
         drag_src.connect('drag-begin', self._on_drag_begin)
         drag_src.connect('drag-end', self._on_drag_end)
         self.grid_view.add_controller(drag_src)
+        self._drag_src = drag_src
+
 
         drop_tgt = Gtk.DropTarget.new(GObject.TYPE_INT, Gdk.DragAction.MOVE)
         drop_tgt.connect('drop', self._on_drag_drop)
@@ -123,18 +129,20 @@ class ThumbnailSidebar(Gtk.Box):
     # --- Factory Methods ---
 
     def on_setup(self, factory, list_item):
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
-        box.set_margin_top(4)
-        box.set_margin_bottom(4)
-        box.set_margin_start(4)
-        box.set_margin_end(4)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        box.set_margin_top(6)
+        box.set_margin_bottom(6)
+        box.set_margin_start(6)
+        box.set_margin_end(6)
+        box.add_css_class('thumb-item')
 
         da = Gtk.DrawingArea()
         da.set_size_request(60, 80)
         da.set_halign(Gtk.Align.CENTER)
+        da.add_css_class('thumb-preview')
 
         label = Gtk.Label()
-        label.set_css_classes(["caption"])
+        label.set_css_classes(["thumb-number"])
 
         box.append(da)
         box.append(label)
@@ -142,6 +150,7 @@ class ThumbnailSidebar(Gtk.Box):
         # _list_item is set in on_bind so the grid_view-level drag handlers can
         # find item position via pick() -> _find_item_box().
         box._list_item = None
+        box._pos_handler = 0
 
         list_item.set_child(box)
 
@@ -158,7 +167,14 @@ class ThumbnailSidebar(Gtk.Box):
         thumbnail_obj = list_item.get_item()
         thumbnail_obj._bound = True
 
-        label.set_text(f"{thumbnail_obj.page_number + 1}")
+        # Label shows the item's sequential position in the list (1-based), NOT the
+        # original physical page number. After a reorder the displayed number stays
+        # 1..n in order, while the thumbnail content moves to its new slot.
+        # Track position changes so the number stays correct when pages are reordered.
+        label.set_text(f"{list_item.get_position() + 1}")
+        box._pos_handler = list_item.connect(
+            'notify::position', self._on_item_position_changed, label
+        )
 
         # Get page dimensions for aspect ratio
         temp_page = thumbnail_obj.document.get_page(thumbnail_obj.page_number)
@@ -215,6 +231,9 @@ class ThumbnailSidebar(Gtk.Box):
             RenderPriority.THUMBNAIL, _on_thumb_done, t_obj._render_token
         )
 
+    def _on_item_position_changed(self, list_item, pspec, label):
+        label.set_text(f"{list_item.get_position() + 1}")
+
     def on_unbind(self, factory, list_item):
         item = list_item.get_item()
         if item:
@@ -226,8 +245,13 @@ class ThumbnailSidebar(Gtk.Box):
         box = list_item.get_child()
         if box:
             box._list_item = None
-            box.remove_css_class('thumbnail-drag-over')
+            handler = getattr(box, '_pos_handler', 0)
+            if handler:
+                list_item.disconnect(handler)
+                box._pos_handler = 0
             box.remove_css_class('thumbnail-dragging')
+            box.remove_css_class('insert-before')
+            box.remove_css_class('insert-after')
             da = box.get_first_child()
             if da:
                 da.set_draw_func(None)
@@ -275,38 +299,68 @@ class ThumbnailSidebar(Gtk.Box):
         if self._drag_source_box:
             self._drag_source_box.remove_css_class('thumbnail-dragging')
             self._drag_source_box = None
-        if self._drag_hover_box:
-            self._drag_hover_box.remove_css_class('thumbnail-drag-over')
-            self._drag_hover_box = None
+        self._clear_insert_indicator()
 
-    def _on_drag_motion(self, target, x, y):
+    def _clear_insert_indicator(self):
+        if self._drag_insert_box:
+            self._drag_insert_box.remove_css_class('insert-before')
+            self._drag_insert_box.remove_css_class('insert-after')
+        self._drag_insert_box = None
+        self._drag_insert_side = None
+
+    def _compute_insert(self, x, y):
+        """Return (box, side, insert_index) for the gap nearest the cursor.
+
+        side is 'before' or 'after' relative to box; insert_index is the target
+        position in the ListStore (0..n) where the dragged item should land.
+        """
         hit = self.grid_view.pick(x, y, Gtk.PickFlags.DEFAULT)
         box = self._find_item_box(hit)
+        if box is None or box._list_item is None:
+            return None, None, None
 
-        if box is not self._drag_hover_box:
-            if self._drag_hover_box:
-                self._drag_hover_box.remove_css_class('thumbnail-drag-over')
-            if box is not None and box is not self._drag_source_box:
-                box.add_css_class('thumbnail-drag-over')
-                self._drag_hover_box = box
-            else:
-                self._drag_hover_box = None
+        pos = box._list_item.get_position()
+
+        # Transform the cursor (in grid_view coords) into box-local coords.
+        cursor = Graphene.Point()
+        cursor.x = x
+        cursor.y = y
+        ok, local = self.grid_view.compute_point(box, cursor)
+
+        # In dual-column mode the insertion gap is the vertical edge (left/right);
+        # otherwise it is the horizontal edge (top/bottom).
+        dual = self.grid_view.get_max_columns() >= 2
+        if dual:
+            mid = box.get_width() / 2
+            after = (local.x >= mid) if ok else False
+        else:
+            mid = box.get_height() / 2
+            after = (local.y >= mid) if ok else False
+
+        side = 'after' if after else 'before'
+        insert_index = pos + 1 if after else pos
+        return box, side, insert_index
+
+    def _on_drag_motion(self, target, x, y):
+        box, side, _ = self._compute_insert(x, y)
+
+        if box is not self._drag_insert_box or side != self._drag_insert_side:
+            self._clear_insert_indicator()
+            if box is not None:
+                box.add_css_class(f'insert-{side}')
+                self._drag_insert_box = box
+                self._drag_insert_side = side
 
         return Gdk.DragAction.MOVE
 
     def _on_drag_leave(self, target, *_):
-        if self._drag_hover_box:
-            self._drag_hover_box.remove_css_class('thumbnail-drag-over')
-            self._drag_hover_box = None
+        self._clear_insert_indicator()
 
     def _on_drag_drop(self, target, value, x, y):
-        if self._drag_hover_box:
-            self._drag_hover_box.remove_css_class('thumbnail-drag-over')
-            self._drag_hover_box = None
+        _, _, insert_index = self._compute_insert(x, y)
+        self._clear_insert_indicator()
 
-        hit = self.grid_view.pick(x, y, Gtk.PickFlags.DEFAULT)
-        box = self._find_item_box(hit)
-        if box is None or box._list_item is None:
+        if insert_index is None:
             return False
 
         try:
@@ -314,19 +368,24 @@ class ThumbnailSidebar(Gtk.Box):
         except (TypeError, ValueError):
             return False
 
-        dst_pos = box._list_item.get_position()
-        if src_pos != dst_pos:
-            self._do_reorder(src_pos, dst_pos)
+        self._do_reorder(src_pos, insert_index)
         return True
 
-    def _do_reorder(self, src_pos, dst_pos):
+    def _do_reorder(self, src_pos, insert_index):
+        """Move item from src_pos to an insertion point (0..n)."""
         n = self.store.get_n_items()
-        if src_pos < 0 or src_pos >= n or dst_pos < 0 or dst_pos >= n:
+        if src_pos < 0 or src_pos >= n or insert_index < 0 or insert_index > n:
+            return
+
+        # Dropping into the gap immediately before or after the source is a no-op.
+        if insert_index == src_pos or insert_index == src_pos + 1:
             return
 
         item = self.store.get_item(src_pos)
         self.store.remove(src_pos)
-        self.store.insert(dst_pos, item)
+        # Removing an earlier item shifts later insertion points down by one.
+        target = insert_index if insert_index <= src_pos else insert_index - 1
+        self.store.insert(target, item)
 
         new_order = [self.store.get_item(i).page_number for i in range(self.store.get_n_items())]
         self.emit('pages-reordered', new_order)
