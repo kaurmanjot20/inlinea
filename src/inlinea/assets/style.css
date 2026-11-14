@@ -60,12 +60,15 @@
     box-shadow: none;
 }
 
+/* Target slot while drag is in progress over it — blurred transparent container effect */
 .thumbnail-drag-over {
-    outline: 2px solid @accent_bg_color;
-    outline-offset: -2px;
-    border-radius: 4px;
+    background-color: alpha(@accent_bg_color, 0.18);
+    border: 2px solid @accent_bg_color;
+    border-radius: 6px;
+    opacity: 0.55;
 }
 
+/* Source item while being dragged — fades out to show it is "in motion" */
 .thumbnail-dragging {
-    opacity: 0.5;
+    opacity: 0.3;
 }

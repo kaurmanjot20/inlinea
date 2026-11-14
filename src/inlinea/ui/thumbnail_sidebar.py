@@ -119,8 +119,12 @@ class ThumbnailSidebar(Gtk.Box):
         # Store a reference to the live list_item so prepare() can read position
         box._list_item = None
 
-        # Drag source: provides this item's visual position as an int
+        # Drag source: provides this item's visual position as an int.
+        # CAPTURE phase is required so DragSource sees button-press events before
+        # GridView's internal GestureClick (which activates at BUBBLE phase and
+        # would otherwise consume the event first, preventing drag from starting).
         source = Gtk.DragSource(actions=Gdk.DragAction.MOVE)
+        source.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
         source.connect('prepare', self._on_drag_prepare)
         source.connect('drag-begin', self._on_drag_begin)
         source.connect('drag-end', self._on_drag_end)
@@ -245,8 +249,16 @@ class ThumbnailSidebar(Gtk.Box):
 
     def _on_drag_begin(self, source, drag):
         widget = source.get_widget()
-        if widget:
-            widget.add_css_class('thumbnail-dragging')
+        if not widget:
+            return
+        # Use a paintable snapshot of the widget as the floating drag cursor image.
+        # Create it before adding thumbnail-dragging (which dims the widget), so the
+        # icon shows the full-opacity thumbnail while the original item becomes faded.
+        paintable = Gtk.WidgetPaintable.new(widget)
+        hot_x = widget.get_width() // 2
+        hot_y = widget.get_height() // 2
+        source.set_icon(paintable, hot_x, hot_y)
+        widget.add_css_class('thumbnail-dragging')
 
     def _on_drag_end(self, source, drag, delete_data):
         widget = source.get_widget()
@@ -259,7 +271,7 @@ class ThumbnailSidebar(Gtk.Box):
             widget.add_css_class('thumbnail-drag-over')
         return Gdk.DragAction.MOVE
 
-    def _on_drag_leave(self, target):
+    def _on_drag_leave(self, target, *_):
         widget = target.get_widget()
         if widget:
             widget.remove_css_class('thumbnail-drag-over')
@@ -273,7 +285,11 @@ class ThumbnailSidebar(Gtk.Box):
         if list_item is None:
             return False
 
-        src_pos = int(value)
+        try:
+            src_pos = int(value)
+        except (TypeError, ValueError):
+            return False
+
         dst_pos = list_item.get_position()
 
         if src_pos == dst_pos:
