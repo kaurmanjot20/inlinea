@@ -98,10 +98,10 @@ class AnnotationStore:
         self._redo_stack.clear()
         self.is_dirty = False
 
-    def save_to_pdf(self, source_path: str, output_path: str):
+    def save_to_pdf(self, source_path: str, output_path: str, page_order=None):
         from inlinea.document.pdf_storage import save_annotations_to_pdf
 
-        save_annotations_to_pdf(source_path, output_path, self.annotations)
+        save_annotations_to_pdf(source_path, output_path, self.annotations, page_order=page_order)
         self.is_dirty = False
 
     # ========== CRUD ==========

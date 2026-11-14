@@ -141,27 +141,27 @@ def save_annotations_to_pdf(
     source_path: str,
     output_path: str,
     annotations: List[Annotation],
+    page_order: List[int] = None,
 ) -> None:
     doc = fitz.open(source_path)
+    n_pages = len(doc)
 
     # Phase 1: Remove ALL supported annotations
-    for page_index in range(len(doc)):
+    for page_index in range(n_pages):
         page = doc[page_index]
-        annots_to_delete = []
-
-        for annot in page.annots():
-            if _is_supported(annot):
-                annots_to_delete.append(annot)
-
+        annots_to_delete = [a for a in page.annots() if _is_supported(a)]
         for annot in annots_to_delete:
             page.delete_annot(annot)
 
-    # Phase 2: Re-add annotations from store
+    # Phase 2: Re-add annotations at their original page positions.
+    # fitz.select() will carry annotations with their pages in Phase 3,
+    # so no manual page_index remapping is needed here.
     for ann in annotations:
-        if ann.page_index < 0 or ann.page_index >= len(doc):
+        orig_idx = ann.page_index
+        if orig_idx < 0 or orig_idx >= n_pages:
             continue
 
-        page = doc[ann.page_index]
+        page = doc[orig_idx]
         r, g, b, a = ann.color
 
         try:
@@ -172,15 +172,26 @@ def save_annotations_to_pdf(
             elif ann.type == "text":
                 _add_freetext_annot(page, ann, (r, g, b))
             elif ann.type == "square":
-                 _add_square_annot(page, ann, (r, g, b))
+                _add_square_annot(page, ann, (r, g, b))
         except Exception:
             pass
 
-    # Phase 3: Save
-    if output_path == source_path:
-        doc.save(doc.name, incremental=True, encryption=fitz.PDF_ENCRYPT_KEEP)
-    else:
+    # Phase 3: Reorder pages if needed.
+    # fitz.select() moves pages (and their content) to new positions.
+    page_reordered = (
+        page_order is not None
+        and len(page_order) == n_pages
+        and page_order != list(range(n_pages))
+    )
+    if page_reordered:
+        doc.select(page_order)
+
+    # Phase 4: Save.
+    # Incremental save is unreliable after page reorder, so use a full save in that case.
+    if page_reordered or output_path != source_path:
         doc.save(output_path, garbage=4, deflate=True)
+    else:
+        doc.save(doc.name, incremental=True, encryption=fitz.PDF_ENCRYPT_KEEP)
 
     doc.close()
 
