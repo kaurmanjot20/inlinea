@@ -39,33 +39,55 @@ class ThumbnailSidebar(Gtk.Box):
         self.store = Gio.ListStore(item_type=ThumbnailObject)
         self.selection_model = Gtk.SingleSelection(model=self.store)
         self.selection_model.connect("notify::selected", self.on_selection_changed)
-        
+
         factory = Gtk.SignalListItemFactory()
         factory.connect("setup", self.on_setup)
         factory.connect("bind", self.on_bind)
         factory.connect("unbind", self.on_unbind)
-        
+
         self.grid_view = Gtk.GridView(model=self.selection_model, factory=factory)
         self.grid_view.set_max_columns(1)
         self.grid_view.set_min_columns(1)
         self.grid_view.set_single_click_activate(True)
         self.grid_view.connect("activate", self.on_activate)
-        
+
         self.scrolled.set_child(self.grid_view)
-        
+
+        # Drag state
+        self._drag_source_box = None
+        self._drag_hover_box = None
+
+        # DragSource and DropTarget live on the grid_view, NOT on individual item
+        # boxes. Placing them on item children is unreliable because GTK4's internal
+        # GtkListItemWidget wrapper intercepts events before the child widget sees them,
+        # even with CAPTURE phase. GridView-level controllers see all pointer events
+        # unconditionally; we use grid_view.pick() to identify which item is under
+        # the cursor.
+        drag_src = Gtk.DragSource(actions=Gdk.DragAction.MOVE)
+        drag_src.connect('prepare', self._on_drag_prepare)
+        drag_src.connect('drag-begin', self._on_drag_begin)
+        drag_src.connect('drag-end', self._on_drag_end)
+        self.grid_view.add_controller(drag_src)
+
+        drop_tgt = Gtk.DropTarget.new(GObject.TYPE_INT, Gdk.DragAction.MOVE)
+        drop_tgt.connect('drop', self._on_drag_drop)
+        drop_tgt.connect('motion', self._on_drag_motion)
+        drop_tgt.connect('leave', self._on_drag_leave)
+        self.grid_view.add_controller(drop_tgt)
+
         self._current_scale = 0.2
 
     def set_dual_mode(self, enabled):
         cols = 2 if enabled else 1
         self.grid_view.set_min_columns(cols)
         self.grid_view.set_max_columns(cols)
-        
+
     def load_document(self, document, uri):
         self.store.remove_all()
         self._render_started = False
         if not document:
             return
-            
+
         self.document = document
         self.uri = uri
         n_pages = document.get_n_pages()
@@ -99,6 +121,7 @@ class ThumbnailSidebar(Gtk.Box):
         self.emit('page-selected', position)
 
     # --- Factory Methods ---
+
     def on_setup(self, factory, list_item):
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
         box.set_margin_top(4)
@@ -116,26 +139,9 @@ class ThumbnailSidebar(Gtk.Box):
         box.append(da)
         box.append(label)
 
-        # Store a reference to the live list_item so prepare() can read position
+        # _list_item is set in on_bind so the grid_view-level drag handlers can
+        # find item position via pick() -> _find_item_box().
         box._list_item = None
-
-        # Drag source: provides this item's visual position as an int.
-        # CAPTURE phase is required so DragSource sees button-press events before
-        # GridView's internal GestureClick (which activates at BUBBLE phase and
-        # would otherwise consume the event first, preventing drag from starting).
-        source = Gtk.DragSource(actions=Gdk.DragAction.MOVE)
-        source.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
-        source.connect('prepare', self._on_drag_prepare)
-        source.connect('drag-begin', self._on_drag_begin)
-        source.connect('drag-end', self._on_drag_end)
-        box.add_controller(source)
-
-        # Drop target: accepts an int (source visual position)
-        target = Gtk.DropTarget.new(GObject.TYPE_INT, Gdk.DragAction.MOVE)
-        target.connect('drop', self._on_drag_drop)
-        target.connect('motion', self._on_drag_motion)
-        target.connect('leave', self._on_drag_leave)
-        box.add_controller(target)
 
         list_item.set_child(box)
 
@@ -144,7 +150,6 @@ class ThumbnailSidebar(Gtk.Box):
         if not box:
             return
 
-        # Keep the live list_item reference so drag prepare can read position
         box._list_item = list_item
 
         da = box.get_first_child()
@@ -152,9 +157,9 @@ class ThumbnailSidebar(Gtk.Box):
 
         thumbnail_obj = list_item.get_item()
         thumbnail_obj._bound = True
-        
+
         label.set_text(f"{thumbnail_obj.page_number + 1}")
-        
+
         # Get page dimensions for aspect ratio
         temp_page = thumbnail_obj.document.get_page(thumbnail_obj.page_number)
         w, h = temp_page.get_size()
@@ -162,14 +167,14 @@ class ThumbnailSidebar(Gtk.Box):
         thumb_w = 60
         thumb_h = int(thumb_w / aspect)
         da.set_size_request(thumb_w, thumb_h)
-        
+
         da.set_draw_func(self.draw_thumbnail, thumbnail_obj)
-        
+
         # Store refs for deferred rendering
         thumbnail_obj._draw_area = da
         thumbnail_obj._page_w = w
         thumbnail_obj._thumb_w = thumb_w
-        
+
         # If already rendered, just redraw. Otherwise dispatch render.
         if thumbnail_obj.surface is not None:
             da.queue_draw()
@@ -190,12 +195,12 @@ class ThumbnailSidebar(Gtk.Box):
         """Dispatch a single thumbnail render job to the engine."""
         if t_obj._render_token:
             t_obj._render_token[0] = True
-        
+
         t_obj._render_token = [False]
         scale = t_obj._thumb_w / t_obj._page_w if t_obj._page_w > 0 else 0.1
-        
+
         draw_area = t_obj._draw_area
-        
+
         def _on_thumb_done(surface, context):
             if not t_obj._bound or t_obj._render_token is None or t_obj._render_token[0]:
                 return
@@ -203,7 +208,7 @@ class ThumbnailSidebar(Gtk.Box):
                 t_obj.surface = surface
                 if draw_area and draw_area.get_parent():
                     draw_area.queue_draw()
-        
+
         ctx = RenderContext(scale=scale)
         dispatch_render_job(
             t_obj.uri, t_obj.page_number, ctx,
@@ -222,6 +227,7 @@ class ThumbnailSidebar(Gtk.Box):
         if box:
             box._list_item = None
             box.remove_css_class('thumbnail-drag-over')
+            box.remove_css_class('thumbnail-dragging')
             da = box.get_first_child()
             if da:
                 da.set_draw_func(None)
@@ -236,53 +242,71 @@ class ThumbnailSidebar(Gtk.Box):
 
     # --- Drag-and-Drop ---
 
+    def _find_item_box(self, widget):
+        """Walk up from widget to the thumbnail box (the one that has _list_item set)."""
+        while widget is not None and widget is not self.grid_view:
+            if hasattr(widget, '_list_item') and widget._list_item is not None:
+                return widget
+            widget = widget.get_parent()
+        return None
+
     def _on_drag_prepare(self, source, x, y):
-        widget = source.get_widget()
-        list_item = getattr(widget, '_list_item', None)
-        if list_item is None:
+        hit = self.grid_view.pick(x, y, Gtk.PickFlags.DEFAULT)
+        box = self._find_item_box(hit)
+        if box is None:
+            self._drag_source_box = None
             return None
-        pos = list_item.get_position()
+        self._drag_source_box = box
+        pos = box._list_item.get_position()
         value = GObject.Value()
         value.init(GObject.TYPE_INT)
         value.set_int(pos)
         return Gdk.ContentProvider.new_for_value(value)
 
     def _on_drag_begin(self, source, drag):
-        widget = source.get_widget()
-        if not widget:
+        box = self._drag_source_box
+        if box is None:
             return
-        # Use a paintable snapshot of the widget as the floating drag cursor image.
-        # Create it before adding thumbnail-dragging (which dims the widget), so the
-        # icon shows the full-opacity thumbnail while the original item becomes faded.
-        paintable = Gtk.WidgetPaintable.new(widget)
-        hot_x = widget.get_width() // 2
-        hot_y = widget.get_height() // 2
-        source.set_icon(paintable, hot_x, hot_y)
-        widget.add_css_class('thumbnail-dragging')
+        paintable = Gtk.WidgetPaintable.new(box)
+        source.set_icon(paintable, box.get_width() // 2, box.get_height() // 2)
+        box.add_css_class('thumbnail-dragging')
 
     def _on_drag_end(self, source, drag, delete_data):
-        widget = source.get_widget()
-        if widget:
-            widget.remove_css_class('thumbnail-dragging')
+        if self._drag_source_box:
+            self._drag_source_box.remove_css_class('thumbnail-dragging')
+            self._drag_source_box = None
+        if self._drag_hover_box:
+            self._drag_hover_box.remove_css_class('thumbnail-drag-over')
+            self._drag_hover_box = None
 
     def _on_drag_motion(self, target, x, y):
-        widget = target.get_widget()
-        if widget:
-            widget.add_css_class('thumbnail-drag-over')
+        hit = self.grid_view.pick(x, y, Gtk.PickFlags.DEFAULT)
+        box = self._find_item_box(hit)
+
+        if box is not self._drag_hover_box:
+            if self._drag_hover_box:
+                self._drag_hover_box.remove_css_class('thumbnail-drag-over')
+            if box is not None and box is not self._drag_source_box:
+                box.add_css_class('thumbnail-drag-over')
+                self._drag_hover_box = box
+            else:
+                self._drag_hover_box = None
+
         return Gdk.DragAction.MOVE
 
     def _on_drag_leave(self, target, *_):
-        widget = target.get_widget()
-        if widget:
-            widget.remove_css_class('thumbnail-drag-over')
+        if self._drag_hover_box:
+            self._drag_hover_box.remove_css_class('thumbnail-drag-over')
+            self._drag_hover_box = None
 
     def _on_drag_drop(self, target, value, x, y):
-        widget = target.get_widget()
-        if widget:
-            widget.remove_css_class('thumbnail-drag-over')
+        if self._drag_hover_box:
+            self._drag_hover_box.remove_css_class('thumbnail-drag-over')
+            self._drag_hover_box = None
 
-        list_item = getattr(widget, '_list_item', None) if widget else None
-        if list_item is None:
+        hit = self.grid_view.pick(x, y, Gtk.PickFlags.DEFAULT)
+        box = self._find_item_box(hit)
+        if box is None or box._list_item is None:
             return False
 
         try:
@@ -290,12 +314,9 @@ class ThumbnailSidebar(Gtk.Box):
         except (TypeError, ValueError):
             return False
 
-        dst_pos = list_item.get_position()
-
-        if src_pos == dst_pos:
-            return True
-
-        self._do_reorder(src_pos, dst_pos)
+        dst_pos = box._list_item.get_position()
+        if src_pos != dst_pos:
+            self._do_reorder(src_pos, dst_pos)
         return True
 
     def _do_reorder(self, src_pos, dst_pos):
