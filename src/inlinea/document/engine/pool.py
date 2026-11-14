@@ -12,12 +12,22 @@ from .context import RenderContext
 _render_queue = queue.PriorityQueue()
 _thread_local = threading.local()
 
+# Bumped by invalidate_document() when a file changes on disk (e.g. after a
+# page-reorder save). Worker threads compare against it and reopen stale docs.
+_doc_generation = {}
+
+def invalidate_document(uri: str):
+    _doc_generation[uri] = _doc_generation.get(uri, 0) + 1
+
 def _get_thread_local_page(uri: str, page_index: int) -> Poppler.Page:
     if not hasattr(_thread_local, 'documents'):
         _thread_local.documents = {}
-    if uri not in _thread_local.documents:
-        _thread_local.documents[uri] = Poppler.Document.new_from_file(uri, None)
-    return _thread_local.documents[uri].get_page(page_index)
+    gen = _doc_generation.get(uri, 0)
+    cached = _thread_local.documents.get(uri)
+    if cached is None or cached[0] != gen:
+        cached = (gen, Poppler.Document.new_from_file(uri, None))
+        _thread_local.documents[uri] = cached
+    return cached[1].get_page(page_index)
 
 def _render_page_to_surface(page: Poppler.Page, context: RenderContext) -> cairo.ImageSurface:
     width, height = page.get_size()

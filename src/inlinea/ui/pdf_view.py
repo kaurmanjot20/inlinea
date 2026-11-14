@@ -6,6 +6,7 @@ import threading
 import bisect
 
 from inlinea.document.loading import load_document
+from inlinea.document.engine import invalidate_document
 from inlinea.ui.page_view import PDFPageView
 from inlinea.document.store import AnnotationStore
 
@@ -720,6 +721,46 @@ class PDFView(Gtk.ScrolledWindow):
         self._page_order_dirty = True
         if self.store.on_dirty_changed:
             GLib.idle_add(self.store.on_dirty_changed, True)
+
+    def sync_after_reorder_save(self):
+        """Call after the reordered document was saved over its own file.
+
+        The file on disk now holds pages in self.page_order, so every internal
+        index (Poppler document, render cache, annotations, slots) must be
+        renumbered to match; otherwise the next save would reorder twice.
+        """
+        order = self.page_order
+        if not order or order == list(range(len(order))):
+            self._page_order_dirty = False
+            return
+
+        new_index = {orig: i for i, orig in enumerate(order)}
+        for ann in self.store.annotations:
+            if ann.page_index in new_index:
+                ann.page_index = new_index[ann.page_index]
+        # Undo history references pre-save page indices; drop it.
+        self.store._undo_stack.clear()
+        self.store._redo_stack.clear()
+
+        uri = self.file.get_uri()
+        invalidate_document(uri)
+        self.document = load_document(Gio.File.new_for_path(self.file.get_path()))
+
+        # page_slots is already in visual order; just renumber.
+        self.page_slots = [PageSlot(i, s.base_w, s.base_h) for i, s in enumerate(self.page_slots)]
+        self.page_order = list(range(len(self.page_slots)))
+        self._page_order_dirty = False
+
+        self._suppress_scroll = True
+        self._setup_page_box()
+        self._recompute_page_offsets()
+        self._visible_range = (0, 0)
+        self._process_lazy_load()
+        self._suppress_scroll = False
+
+        if self.sidebar and self.document:
+            self.sidebar.load_document(self.document, uri)
+            self.sidebar.select_page(self.current_page_index)
 
     def set_continuous_scroll(self, enabled):
         if self.is_continuous == enabled:

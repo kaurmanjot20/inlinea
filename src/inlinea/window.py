@@ -555,6 +555,7 @@ class InlineaWindow(Adw.ApplicationWindow):
         try:
             view._page_order_dirty = False
             view.store.save_to_pdf(src, src, page_order=page_order)
+            view.sync_after_reorder_save()
             toast = Adw.Toast.new(f"Saved {view.file.get_basename()}")
             self.toast_overlay.add_toast(toast)
         except Exception:
@@ -597,6 +598,8 @@ class InlineaWindow(Adw.ApplicationWindow):
                     if is_overwrite:
                         view._page_order_dirty = False
                     view.store.save_to_pdf(view.file.get_path(), path, page_order=page_order)
+                    if is_overwrite:
+                        view.sync_after_reorder_save()
                     toast = Adw.Toast.new(f"Saved to {file.get_basename()}")
                     self.toast_overlay.add_toast(toast)
                 except Exception:
@@ -1219,6 +1222,7 @@ class InlineaWindow(Adw.ApplicationWindow):
                             po = getattr(view, 'page_order', None) or None
                             view._page_order_dirty = False
                             view.store.save_to_pdf(src, src, page_order=po)
+                            view.sync_after_reorder_save()
                         except Exception:
                             view._page_order_dirty = True
                             failed_pages.append(page)
