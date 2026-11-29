@@ -121,6 +121,8 @@ class InlineaWindow(Adw.ApplicationWindow):
             self.add_empty_tab()
 
     def setup_actions(self):
+        # Window-wide view state: the toolbar toggles look the same on every tab.
+        self._sidebar_wanted = False
         action_open = Gio.SimpleAction.new("open_document", None)
         action_open.connect("activate", self.on_open_document)
         self.add_action(action_open)
@@ -195,6 +197,13 @@ class InlineaWindow(Adw.ApplicationWindow):
         
         if app:
             app.set_accels_for_action("win.toggle_sidebar", ["<Ctrl><Alt>m"])
+
+        action_reorder = Gio.SimpleAction.new_stateful(
+            "reorder_pages", None, GLib.Variant.new_boolean(False)
+        )
+        action_reorder.connect("change-state", self.on_reorder_toggled)
+        self.add_action(action_reorder)
+        self.action_reorder = action_reorder
 
         action_move_tab = Gio.SimpleAction.new("move_tab_to_window", None)
         action_move_tab.connect("activate", self.on_move_tab_to_window)
@@ -334,6 +343,10 @@ class InlineaWindow(Adw.ApplicationWindow):
         btn_sidebar.set_tooltip_text("Toggle Sidebar")
         btn_sidebar.set_action_name("win.toggle_sidebar")
         
+        btn_reorder = Gtk.ToggleButton(icon_name="list-drag-handle-symbolic")
+        btn_reorder.set_tooltip_text("Reorder Pages")
+        btn_reorder.set_action_name("win.reorder_pages")
+        
         btn_dual = Gtk.ToggleButton(icon_name="view-grid-symbolic")
         btn_dual.set_tooltip_text("Dual Page View")
         btn_dual.set_action_name("win.view_dual")
@@ -343,6 +356,7 @@ class InlineaWindow(Adw.ApplicationWindow):
         btn_cont.set_action_name("win.view_continuous")
         
         box_view.append(btn_sidebar)
+        box_view.append(btn_reorder)
         box_view.append(btn_dual)
         box_view.append(btn_cont)
         
@@ -444,6 +458,29 @@ class InlineaWindow(Adw.ApplicationWindow):
 
 
 
+    def on_reorder_toggled(self, action, value):
+        """Window-wide reorder mode; each tab keeps its own page-move history."""
+        enabled = value.get_boolean()
+        action.set_state(value)
+        for i in range(self.tab_view.get_n_pages()):
+            view = self.tab_view.get_nth_page(i).get_child()
+            sidebar = getattr(view, 'sidebar', None)
+            if sidebar:
+                sidebar.set_reorder_enabled(enabled)
+
+    def _apply_global_view_state(self, view):
+        """Push the window-wide dual / continuous / reorder state onto a tab."""
+        if not isinstance(view, PDFView) or not view.document:
+            return
+        dual = self.lookup_action("view_dual").get_state().get_boolean()
+        cont = self.lookup_action("view_continuous").get_state().get_boolean()
+        view.set_dual_page_mode(dual)
+        view.set_continuous_scroll(cont)
+        sidebar = getattr(view, 'sidebar', None)
+        if sidebar:
+            sidebar.set_dual_mode(dual)
+            sidebar.set_reorder_enabled(self.action_reorder.get_state().get_boolean())
+
     def add_empty_tab(self):
         page = self.tab_view.append(EmptyView())
         page.set_title("New Tab")
@@ -485,6 +522,10 @@ class InlineaWindow(Adw.ApplicationWindow):
         sidebar = ThumbnailSidebar()
         sidebar.connect('page-selected', self.on_sidebar_page_selected)
         sidebar.connect('pages-reordered', self._on_pages_reordered, view)
+        sidebar.connect('reset-order-requested', lambda _s, v=view: v.reset_page_order())
+        sidebar.connect('undo-move-requested', lambda _s, v=view: v.undo_page_order())
+        sidebar.connect('redo-move-requested', lambda _s, v=view: v.redo_page_order())
+        sidebar.set_reorder_enabled(self.action_reorder.get_state().get_boolean())
         view.sidebar = sidebar
         return sidebar
 
@@ -502,8 +543,8 @@ class InlineaWindow(Adw.ApplicationWindow):
         if selected_page and selected_page.get_child() == view:
             self.action_toggle_sidebar.set_enabled(True)
             self.split_view.set_sidebar(view.sidebar)
-            was_visible = getattr(view, 'sidebar_visible', False)
-            self.split_view.set_show_sidebar(was_visible)
+            self.split_view.set_show_sidebar(self._sidebar_wanted)
+            self._apply_global_view_state(view)
 
     def _deferred_sidebar_load(self, view):
         if view.get_parent() and hasattr(view, 'sidebar') and view.sidebar and view.document:
@@ -670,7 +711,8 @@ class InlineaWindow(Adw.ApplicationWindow):
                 view.grab_focus()
 
     def on_toggle_sidebar(self, action, param):
-        show = not self.split_view.get_show_sidebar()
+        show = not self._sidebar_wanted
+        self._sidebar_wanted = show
         self.split_view.set_show_sidebar(show)
         action.set_state(GLib.Variant.new_boolean(show))
 
@@ -680,8 +722,6 @@ class InlineaWindow(Adw.ApplicationWindow):
         
         if hasattr(self, 'current_view_signals') and self.current_view_signals:
             old_view, handler_ids = self.current_view_signals
-            
-            old_view.sidebar_visible = self.split_view.get_show_sidebar()
             
             for hid in handler_ids:
                 try:
@@ -711,8 +751,7 @@ class InlineaWindow(Adw.ApplicationWindow):
             if getattr(view, 'sidebar', None):
                 self.action_toggle_sidebar.set_enabled(True)
                 self.split_view.set_sidebar(view.sidebar)
-                was_visible = getattr(view, 'sidebar_visible', False)
-                self.split_view.set_show_sidebar(was_visible)
+                self.split_view.set_show_sidebar(self._sidebar_wanted)
             else:
                 self.action_toggle_sidebar.set_enabled(False)
                 self.split_view.set_sidebar(self.sidebar_placeholder)
@@ -721,13 +760,7 @@ class InlineaWindow(Adw.ApplicationWindow):
             current_tool = getattr(view, 'tool_mode', 'select')
             self.update_ribbon_tool_state(current_tool)
             
-            action_dual = self.lookup_action("view_dual")
-            if action_dual:
-                action_dual.set_state(GLib.Variant.new_boolean(getattr(view, 'is_dual_mode', False)))
-                
-            action_cont = self.lookup_action("view_continuous")
-            if action_cont:
-                action_cont.set_state(GLib.Variant.new_boolean(getattr(view, 'is_continuous', True)))
+            self._apply_global_view_state(view)
             
             h1 = view.connect('page-changed', self.on_view_page_changed)
             h2 = view.connect('zoom-changed', self.on_view_zoom_changed)
@@ -745,14 +778,6 @@ class InlineaWindow(Adw.ApplicationWindow):
             self.page_label.set_text("")
             self.zoom_label.set_text("")
             self.header_separator.set_visible(False)
-            
-            action_dual = self.lookup_action("view_dual")
-            if action_dual:
-                action_dual.set_state(GLib.Variant.new_boolean(False))
-                
-            action_cont = self.lookup_action("view_continuous")
-            if action_cont:
-                action_cont.set_state(GLib.Variant.new_boolean(True))
 
     def on_view_page_changed(self, view, page_index):
         active_page = self.tab_view.get_selected_page()
@@ -1059,10 +1084,20 @@ class InlineaWindow(Adw.ApplicationWindow):
         """Open PDFs from session data and restore viewport state.
 
         Args:
-            window_data: Dict with 'tabs', 'active_tab_index', 'sidebar_visible'.
+            window_data: Dict with 'tabs', 'active_tab_index'. The sidebar
+                always starts closed, so any saved 'sidebar_visible' is ignored.
             toast_overlay: Optional Adw.ToastOverlay to show missing-file toasts.
         """
         import os
+
+        # View modes are window-wide; take them from the tab that was active.
+        tabs = window_data.get("tabs", [])
+        idx = window_data.get("active_tab_index", 0)
+        active_data = tabs[idx] if 0 <= idx < len(tabs) else (tabs[0] if tabs else {})
+        self.lookup_action("view_dual").set_state(
+            GLib.Variant.new_boolean(active_data.get("is_dual_mode", False)))
+        self.lookup_action("view_continuous").set_state(
+            GLib.Variant.new_boolean(active_data.get("is_continuous", True)))
 
         missing_files = []
         restored_pages = []  # (TabPage, tab_data) pairs for deferred restore
@@ -1085,13 +1120,6 @@ class InlineaWindow(Adw.ApplicationWindow):
         active_idx = window_data.get("active_tab_index", 0)
         if restored_pages and 0 <= active_idx < len(restored_pages):
             self.tab_view.set_selected_page(restored_pages[active_idx][0])
-
-        # Restore sidebar visibility
-        sidebar_visible = window_data.get("sidebar_visible", False)
-        self.split_view.set_show_sidebar(sidebar_visible)
-        self.action_toggle_sidebar.set_state(
-            GLib.Variant.new_boolean(sidebar_visible)
-        )
 
         # Defer zoom/scroll restoration until each document finishes loading
         for page, tab_data in restored_pages:
