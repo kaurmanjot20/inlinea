@@ -385,6 +385,11 @@ class InlineaWindow(Adw.ApplicationWindow):
     def on_tool_toggled(self, btn, tool_name):
         if btn.get_active():
             self.activate_tool(tool_name)
+            # Only for a button click: update_ribbon_tool_state blocks this
+            # handler, so switching tabs never annotates a selection.
+            view = self.get_active_page()
+            if tool_name in ('highlight', 'underline') and isinstance(view, PDFView):
+                view.annotate_selection(tool_name)
     
     def get_active_page(self):
         """Get current PDFView."""

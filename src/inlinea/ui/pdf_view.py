@@ -479,6 +479,12 @@ class PDFView(Gtk.ScrolledWindow):
         for container in self._active_containers.values():
             container.activate_tool(tool_name)
 
+    def annotate_selection(self, type):
+        """Annotate any text still selected on a page."""
+        for container in self._active_containers.values():
+            if container.page_view:
+                container.page_view.annotate_selection(type)
+
     def handle_escape(self):
         self.set_tool(None)
         for container in self._active_containers.values():

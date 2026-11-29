@@ -72,8 +72,26 @@ class PDFPageView(Gtk.Overlay):
         self.drawing_area.update_scale(self.scale)
 
     def update_scale(self, new_scale):
+        old_scale = self.scale
         self.scale = new_scale
         self.update_size()
+        if new_scale != old_scale:
+            self._rescale_selection(new_scale / old_scale)
+
+    def _rescale_selection(self, ratio):
+        """Keep a text selection on the same text after a zoom change.
+
+        The selection is held in widget coordinates, so without this it would
+        be drawn, and annotated, in the wrong place.
+        """
+        area = self.drawing_area
+        if not area.selected_region:
+            return
+        area.selection_start = tuple(v * ratio for v in area.selection_start)
+        area.selection_end = tuple(v * ratio for v in area.selection_end)
+        self.update_selection_from_drag()
+        area.queue_draw()
+        self.popover.popdown()
 
     def preview_scale(self, new_scale):
         w, h = self.page.get_size()
@@ -587,6 +605,15 @@ class PDFPageView(Gtk.Overlay):
         
         self.drawing_area.selected_region = None
         self.drawing_area.queue_draw()
+
+    def annotate_selection(self, type):
+        """Annotate the current text selection, if any. Returns True if done."""
+        region = self.drawing_area.selected_region
+        if not region or region.num_rectangles() == 0:
+            return False
+        self.popover.popdown()
+        self.create_annotation_from_selection(type)
+        return True
 
     def _get_pdf_view(self):
         p = self.get_parent()
