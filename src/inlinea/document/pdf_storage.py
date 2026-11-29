@@ -193,14 +193,15 @@ def save_annotations_to_pdf(
     page_reordered = page_order is not None and list(page_order) != list(range(n_pages))
 
     # Phase 4: Save.
-    # An incremental save is only possible onto the source file, and is
-    # unreliable after a page reorder. Every other case writes a temp file in
-    # the destination directory and atomically replaces the destination
-    # (PyMuPDF also refuses a full save onto the file it has open).
+    # An incremental save is only possible onto the source file, is unreliable
+    # after a page reorder, and is refused for files MuPDF had to repair on
+    # opening. Every other case writes a temp file in the destination directory
+    # and atomically replaces the destination (PyMuPDF also refuses a full save
+    # onto the file it has open).
     target = os.path.realpath(output_path)
     same_file = target == os.path.realpath(source_path)
     try:
-        if same_file and not page_reordered:
+        if same_file and not page_reordered and doc.can_save_incrementally():
             doc.save(doc.name, incremental=True, encryption=fitz.PDF_ENCRYPT_KEEP)
         else:
             if page_reordered:
