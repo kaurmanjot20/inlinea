@@ -6,6 +6,7 @@ from gi.repository import Gtk, Gdk, Gio, GObject, Adw, GLib, Graphene
 
 from inlinea.document.engine import dispatch_render_job, RenderContext, RenderPriority
 from inlinea.ui.insert_gap import ThumbnailInsertGap
+from inlinea.ui.page_tint import paint_tint, photo_rects, tint_rgb
 import cairo
 
 class ThumbnailObject(GObject.Object):
@@ -44,6 +45,7 @@ class ThumbnailSidebar(Gtk.Box):
         self._item_boxes = []  # to show or hide their delete buttons
         self._reorder_enabled = False
         self.can_insert = lambda: False  # set by the window
+        self.page_tint = 'original'
 
         self.scrolled = Gtk.ScrolledWindow()
         self.scrolled.set_vexpand(True)
@@ -228,6 +230,19 @@ class ThumbnailSidebar(Gtk.Box):
         row.append(area)
         row.append(button)
         return row
+
+    def set_page_tint(self, tint_id):
+        if tint_id == self.page_tint:
+            return
+        self.page_tint = tint_id
+        # Each drawing area caches its own output, so redraw them individually
+        areas = [box._area for box in self._item_boxes]
+        row = self.bin_list.get_first_child()
+        while row:
+            areas.append(row.get_first_child())
+            row = row.get_next_sibling()
+        for area in areas:
+            area.queue_draw()
 
     def set_dual_mode(self, enabled):
         cols = 2 if enabled else 1
@@ -433,9 +448,20 @@ class ThumbnailSidebar(Gtk.Box):
         if thumbnail_obj.surface:
             c.set_source_surface(thumbnail_obj.surface, 0, 0)
             c.paint()
+            self._paint_thumbnail_tint(c, thumbnail_obj)
         else:
             c.set_source_rgb(0.92, 0.92, 0.92)
             c.paint()
+
+    def _paint_thumbnail_tint(self, c, thumbnail_obj):
+        colour = tint_rgb(self.page_tint)
+        if colour is None:
+            return
+        surface = thumbnail_obj.surface
+        page_w, _ = thumbnail_obj.document.get_page(thumbnail_obj.page_number).get_size()
+        paint_tint(c, colour, surface.get_width(), surface.get_height(),
+                   surface.get_width() / page_w,
+                   photo_rects(thumbnail_obj.uri, thumbnail_obj.page_number))
 
     # --- Drag-and-Drop ---
 

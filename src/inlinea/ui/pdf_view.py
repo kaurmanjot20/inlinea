@@ -212,6 +212,7 @@ class PDFView(Gtk.ScrolledWindow):
         self.annotations_loaded = False
 
         self.sidebar = None
+        self.page_tint = 'original'  # display only, never saved to the PDF
         self.is_dual_mode = False
         self.is_continuous = True
 
@@ -509,6 +510,14 @@ class PDFView(Gtk.ScrolledWindow):
             container.set_text_mode(enabled)
         if enabled:
             self.page_box.grab_focus()
+
+    def set_page_tint(self, tint_id):
+        self.page_tint = tint_id
+        for container in self._active_containers.values():
+            if container.page_view:
+                container.page_view.drawing_area.queue_draw()
+        if self.sidebar:
+            self.sidebar.set_page_tint(tint_id)
 
     def reload_page(self, page_index: int):
         if page_index in self._active_containers:

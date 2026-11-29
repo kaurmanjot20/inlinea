@@ -8,6 +8,7 @@ from inlinea.ui.empty_view import EmptyView
 from inlinea.ui.thumbnail_sidebar import ThumbnailSidebar
 from inlinea.ui.insert_dialog import show_insert_dialog, PasteTextDialog
 from inlinea.document import page_factory
+from inlinea.ui.page_tint import TINTS
 from inlinea.window_manager import WindowManager
 from inlinea.session_manager import SessionManager
 
@@ -200,6 +201,21 @@ class InlineaWindow(Adw.ApplicationWindow):
         if app:
             app.set_accels_for_action("win.toggle_sidebar", ["<Ctrl><Alt>m"])
 
+        action_reading = Gio.SimpleAction.new_stateful(
+            "reading_mode", None, GLib.Variant.new_boolean(False)
+        )
+        action_reading.connect("change-state", self.on_reading_mode_toggled)
+        self.add_action(action_reading)
+        self.action_reading = action_reading
+
+        # The shade reading mode uses; kept while the mode is off
+        action_tint = Gio.SimpleAction.new_stateful(
+            "page_tint", GLib.VariantType.new("s"), GLib.Variant.new_string("cream")
+        )
+        action_tint.connect("change-state", self.on_page_tint_changed)
+        self.add_action(action_tint)
+        self.action_tint = action_tint
+
         action_reorder = Gio.SimpleAction.new_stateful(
             "reorder_pages", None, GLib.Variant.new_boolean(False)
         )
@@ -361,6 +377,26 @@ class InlineaWindow(Adw.ApplicationWindow):
         box_view.append(btn_reorder)
         box_view.append(btn_dual)
         box_view.append(btn_cont)
+
+        btn_reading = Gtk.ToggleButton()
+        # The first icon the theme has is used
+        btn_reading.set_child(Gtk.Image.new_from_gicon(Gio.ThemedIcon.new_from_names(
+            ["view-reader-symbolic", "accessories-dictionary-symbolic"])))
+        btn_reading.set_tooltip_text("Reading Mode")
+        btn_reading.set_action_name("win.reading_mode")
+
+        tint_menu = Gio.Menu()
+        for tint_id, label, colour in TINTS:
+            if colour:
+                tint_menu.append(label, f"win.page_tint::{tint_id}")
+        btn_tint = Gtk.MenuButton(icon_name="applications-graphics-symbolic")
+        btn_tint.set_tooltip_text("Reading Mode Colour")
+        btn_tint.set_menu_model(tint_menu)
+
+        box_view.append(btn_reading)
+        box_view.append(btn_tint)
+        self.btn_reading = btn_reading
+        self.btn_tint = btn_tint
         
         return box_view
 
@@ -465,6 +501,26 @@ class InlineaWindow(Adw.ApplicationWindow):
 
 
 
+    def on_reading_mode_toggled(self, action, value):
+        action.set_state(value)
+        self._apply_page_tint()
+
+    def on_page_tint_changed(self, action, value):
+        action.set_state(value)
+        # Picking a shade also turns reading mode on
+        self.action_reading.change_state(GLib.Variant.new_boolean(True))
+
+    def _current_tint(self):
+        if not self.action_reading.get_state().get_boolean():
+            return "original"
+        return self.action_tint.get_state().get_string()
+
+    def _apply_page_tint(self):
+        for i in range(self.tab_view.get_n_pages()):
+            view = self.tab_view.get_nth_page(i).get_child()
+            if isinstance(view, PDFView):
+                view.set_page_tint(self._current_tint())
+
     def on_reorder_toggled(self, action, value):
         """Window-wide reorder mode; each tab keeps its own page-move history."""
         enabled = value.get_boolean()
@@ -483,6 +539,7 @@ class InlineaWindow(Adw.ApplicationWindow):
         cont = self.lookup_action("view_continuous").get_state().get_boolean()
         view.set_dual_page_mode(dual)
         view.set_continuous_scroll(cont)
+        view.set_page_tint(self._current_tint())
         sidebar = getattr(view, 'sidebar', None)
         if sidebar:
             sidebar.set_dual_mode(dual)
@@ -541,6 +598,7 @@ class InlineaWindow(Adw.ApplicationWindow):
         sidebar.connect('restore-page-requested',
                         lambda _s, page, v=view: v.restore_page(page))
         sidebar.set_reorder_enabled(self.action_reorder.get_state().get_boolean())
+        sidebar.set_page_tint(view.page_tint)
         view.sidebar = sidebar
         return sidebar
 
