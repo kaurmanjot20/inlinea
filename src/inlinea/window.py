@@ -6,6 +6,8 @@ from gi.repository import Gtk, Adw, Gio, GLib
 from inlinea.ui.pdf_view import PDFView
 from inlinea.ui.empty_view import EmptyView
 from inlinea.ui.thumbnail_sidebar import ThumbnailSidebar
+from inlinea.ui.insert_dialog import show_insert_dialog, PasteTextDialog
+from inlinea.document import page_factory
 from inlinea.window_manager import WindowManager
 from inlinea.session_manager import SessionManager
 
@@ -344,7 +346,7 @@ class InlineaWindow(Adw.ApplicationWindow):
         btn_sidebar.set_action_name("win.toggle_sidebar")
         
         btn_reorder = Gtk.ToggleButton(icon_name="list-drag-handle-symbolic")
-        btn_reorder.set_tooltip_text("Reorder Pages")
+        btn_reorder.set_tooltip_text("Reorder and Delete Pages")
         btn_reorder.set_action_name("win.reorder_pages")
         
         btn_dual = Gtk.ToggleButton(icon_name="view-grid-symbolic")
@@ -445,7 +447,7 @@ class InlineaWindow(Adw.ApplicationWindow):
             return
         view = selected.get_child()
         if isinstance(view, PDFView):
-            result = view.store.undo()
+            result = view.store.undo(set(view.page_order))
             if result:
                 op, ann = result
                 view.reload_page(ann.page_index)
@@ -456,7 +458,7 @@ class InlineaWindow(Adw.ApplicationWindow):
             return
         view = selected.get_child()
         if isinstance(view, PDFView):
-            result = view.store.redo()
+            result = view.store.redo(set(view.page_order))
             if result:
                 op, ann = result
                 view.reload_page(ann.page_index)
@@ -530,6 +532,14 @@ class InlineaWindow(Adw.ApplicationWindow):
         sidebar.connect('reset-order-requested', lambda _s, v=view: v.reset_page_order())
         sidebar.connect('undo-move-requested', lambda _s, v=view: v.undo_page_order())
         sidebar.connect('redo-move-requested', lambda _s, v=view: v.redo_page_order())
+        # Go through the view rather than self: the tab may move windows
+        sidebar.can_insert = view.can_edit_pages
+        sidebar.connect('insert-page-requested',
+                        lambda _s, position, v=view: v.request_insert_page(position))
+        sidebar.connect('delete-page-requested',
+                        lambda _s, page, v=view: v.request_delete_page(page))
+        sidebar.connect('restore-page-requested',
+                        lambda _s, page, v=view: v.restore_page(page))
         sidebar.set_reorder_enabled(self.action_reorder.get_state().get_boolean())
         view.sidebar = sidebar
         return sidebar
@@ -590,12 +600,111 @@ class InlineaWindow(Adw.ApplicationWindow):
             if isinstance(view, PDFView):
                 view.zoom_reset()
 
+    # ========== INSERT / DELETE PAGES ==========
+
+    def show_insert_dialog(self, view, position):
+        def on_choice(kind):
+            if kind == "blank":
+                self._insert_pages(view, position, page_factory.blank_page)
+            elif kind == "image":
+                self._choose_image(view, position)
+            elif kind == "text":
+                def on_text(text, columns, font_size):
+                    return self._insert_pages(
+                        view, position,
+                        lambda w, h: page_factory.text_pages(text, w, h, columns, font_size))
+                PasteTextDialog(self, on_text).present()
+
+        show_insert_dialog(self, on_choice)
+
+    def _choose_image(self, view, position):
+        chooser = Gtk.FileChooserNative(
+            title="Choose an Image",
+            transient_for=self,
+            action=Gtk.FileChooserAction.OPEN
+        )
+        image_filter = Gtk.FileFilter()
+        image_filter.set_name("Images")
+        image_filter.add_pixbuf_formats()
+        chooser.add_filter(image_filter)
+
+        def on_response(d, response):
+            if response == Gtk.ResponseType.ACCEPT:
+                path = d.get_file().get_path()
+                self._insert_pages(
+                    view, position,
+                    lambda w, h: page_factory.image_page(path, w, h))
+            d.destroy()
+            self._image_chooser = None
+
+        chooser.connect("response", on_response)
+        self._image_chooser = chooser  # keep a reference while it is open
+        chooser.show()
+
+    def _insert_pages(self, view, position, build):
+        """Insert the pages returned by build(width, height).
+
+        Returns False on failure.
+        """
+        try:
+            pages = build(*view.page_size_for(position))
+            count = len(pages)
+            entry = view.insert_pages(pages, position)
+        except Exception as e:
+            print(f"Insert page failed: {e}")
+            self.toast_overlay.add_toast(Adw.Toast.new("Could not add the page"))
+            return False
+        message = "Page added" if count == 1 else f"{count} pages added"
+        self._show_undo_toast(view, message, entry)
+        return True
+
+    def delete_page(self, view, page_number):
+        if len(view.page_order) <= 1:
+            self.toast_overlay.add_toast(
+                Adw.Toast.new("The only remaining page can't be deleted"))
+            return
+        entry = view.delete_page(page_number)
+        if entry is not None:
+            self._show_undo_toast(view, "Page deleted", entry)
+
+    def _show_undo_toast(self, view, message, entry):
+        toast = Adw.Toast.new(message)
+        toast.set_button_label("Undo")
+        toast.connect("button-clicked", lambda _t: view.undo_if_latest(entry))
+        self.toast_overlay.add_toast(toast)
+
+    @staticmethod
+    def _removal_warning(count):
+        pages = "page" if count == 1 else "pages"
+        return f"{count} deleted {pages} will be removed from this file."
+
+    def _confirm_page_removal(self, view, proceed):
+        """Run proceed(), confirming first if the save will drop pages."""
+        count = len(view.deleted_pages)
+        if not count:
+            proceed()
+            return
+        alert = Adw.MessageDialog(
+            transient_for=self,
+            heading="Remove Deleted Pages?",
+            body=self._removal_warning(count))
+        alert.add_response("cancel", "Cancel")
+        alert.add_response("save", "Save")
+        alert.set_response_appearance("save", Adw.ResponseAppearance.DESTRUCTIVE)
+        alert.set_close_response("cancel")
+        alert.connect("response",
+                      lambda _d, resp: proceed() if resp == "save" else None)
+        alert.present()
+
     def on_save(self, action, param):
         selected_page = self.tab_view.get_selected_page()
         if not selected_page: return
         view = selected_page.get_child()
         if not hasattr(view, 'store') or not hasattr(view, 'file'): return
 
+        self._confirm_page_removal(view, lambda: self._save_in_place(view))
+
+    def _save_in_place(self, view):
         page_order = getattr(view, 'page_order', None) or None
         try:
             view._page_order_dirty = False
@@ -632,13 +741,8 @@ class InlineaWindow(Adw.ApplicationWindow):
         except Exception:
             pass
         
-        page_order = getattr(view, 'page_order', None) or None
-
-        def on_response(d, response):
-            if response == Gtk.ResponseType.ACCEPT:
-                file = d.get_file()
-                path = file.get_path()
-                is_overwrite = (path == view.file.get_path())
+        def save_to(file, path, is_overwrite):
+                page_order = getattr(view, 'page_order', None) or None
                 try:
                     if is_overwrite:
                         view._page_order_dirty = False
@@ -653,6 +757,15 @@ class InlineaWindow(Adw.ApplicationWindow):
                         view._page_order_dirty = view.has_page_changes()
                     toast = Adw.Toast.new("Save Failed")
                     self.toast_overlay.add_toast(toast)
+
+        def on_response(d, response):
+            if response == Gtk.ResponseType.ACCEPT:
+                file = d.get_file()
+                path = file.get_path()
+                if path == view.file.get_path():
+                    self._confirm_page_removal(view, lambda: save_to(file, path, True))
+                else:
+                    save_to(file, path, False)
             d.destroy()
 
         dialog.connect("response", on_response)
@@ -830,6 +943,8 @@ class InlineaWindow(Adw.ApplicationWindow):
         if isinstance(view, PDFView) and view.has_unsaved_changes():
             self.prompt_save_changes([page], close_app=False)
             return True
+        if isinstance(view, PDFView):
+            view.discard_working_copy()
         return False
                 
     def on_close_request(self, win):
@@ -1191,6 +1306,12 @@ class InlineaWindow(Adw.ApplicationWindow):
             heading = "Unsaved Changes"
             msg = "The following documents have unsaved changes:"
 
+        removed = sum(len(getattr(p.get_child(), 'deleted_pages', []))
+                      for p in dirty_pages)
+        if removed:
+            pages = "page" if removed == 1 else "pages"
+            msg += f"\n\nSaving will permanently remove {removed} deleted {pages}."
+
         alert = Adw.MessageDialog(
             transient_for=self,
             heading=heading,
@@ -1241,6 +1362,7 @@ class InlineaWindow(Adw.ApplicationWindow):
                     self.close()
                 else:
                     page = dirty_pages[0] 
+                    page.get_child().discard_working_copy()
                     self.tab_view.close_page_finish(page, True)
                     
             elif resp == "save":
@@ -1285,6 +1407,7 @@ class InlineaWindow(Adw.ApplicationWindow):
                         # Reject the close — keep tab alive
                         self.tab_view.close_page_finish(page, False)
                     else:
+                        page.get_child().discard_working_copy()
                         self.tab_view.close_page_finish(page, True)
             
             else: # Cancel

@@ -132,3 +132,21 @@
 .insert-after {
     box-shadow: inset 0 -3px 0 0 @accent_bg_color;
 }
+
+/* ===================== Insert page ===================== */
+
+.insert-page-line {
+    background-color: @accent_bg_color;
+    border-radius: 1px;
+}
+
+.thumb-insert,
+.thumb-delete {
+    min-width: 24px;
+    min-height: 24px;
+    padding: 0;
+}
+
+.thumb-bin {
+    margin: 6px;
+}

@@ -156,11 +156,33 @@ class AnnotationStore:
 
     # ========== UNDO / REDO ==========
 
-    def undo(self) -> Optional[tuple]:
-        if not self._undo_stack:
+    def _page_of(self, entry) -> Optional[int]:
+        if isinstance(entry[1], Annotation):
+            return entry[1].page_index
+        known = list(self.annotations) + [
+            e[1] for e in self._undo_stack + self._redo_stack
+            if isinstance(e[1], Annotation)]
+        return next((a.page_index for a in known if a.id == entry[1]), None)
+
+    def _take_latest(self, stack, visible_pages) -> Optional[tuple]:
+        """Pop the newest entry that affects a visible page.
+
+        Entries for hidden pages stay on the stack, so undo never changes a
+        deleted page without the user seeing it.
+        """
+        for i in range(len(stack) - 1, -1, -1):
+            if visible_pages is None:
+                return stack.pop(i)
+            page = self._page_of(stack[i])
+            if page is None or page in visible_pages:
+                return stack.pop(i)
+        return None
+
+    def undo(self, visible_pages=None) -> Optional[tuple]:
+        entry = self._take_latest(self._undo_stack, visible_pages)
+        if entry is None:
             return None
 
-        entry = self._undo_stack.pop()
         op = entry[0]
 
         if op == 'add':
@@ -223,11 +245,11 @@ class AnnotationStore:
                     return (op, ann)
         return None
 
-    def redo(self) -> Optional[tuple]:
-        if not self._redo_stack:
+    def redo(self, visible_pages=None) -> Optional[tuple]:
+        entry = self._take_latest(self._redo_stack, visible_pages)
+        if entry is None:
             return None
 
-        entry = self._redo_stack.pop()
         op = entry[0]
 
         if op == 'add':
