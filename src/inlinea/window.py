@@ -548,7 +548,7 @@ class InlineaWindow(Adw.ApplicationWindow):
 
     def _deferred_sidebar_load(self, view):
         if view.get_parent() and hasattr(view, 'sidebar') and view.sidebar and view.document:
-            view.sidebar.load_document(view.document, view.file.get_uri())
+            view.sidebar.load_document(view.document, view.render_uri, view.page_order)
         return False
 
     def update_tab_status(self, page, is_dirty):
@@ -591,16 +591,15 @@ class InlineaWindow(Adw.ApplicationWindow):
         view = selected_page.get_child()
         if not hasattr(view, 'store') or not hasattr(view, 'file'): return
 
-        src = view.file.get_path()
         page_order = getattr(view, 'page_order', None) or None
         try:
             view._page_order_dirty = False
-            view.store.save_to_pdf(src, src, page_order=page_order)
+            view.store.save_to_pdf(view.render_path, view.file.get_path(), page_order=page_order)
             view.sync_after_reorder_save()
             toast = Adw.Toast.new(f"Saved {view.file.get_basename()}")
             self.toast_overlay.add_toast(toast)
         except Exception:
-            view._page_order_dirty = bool(page_order and page_order != list(range(len(page_order))))
+            view._page_order_dirty = view.has_page_changes()
             toast = Adw.Toast.new("Save Failed")
             self.toast_overlay.add_toast(toast)
 
@@ -638,16 +637,15 @@ class InlineaWindow(Adw.ApplicationWindow):
                 try:
                     if is_overwrite:
                         view._page_order_dirty = False
-                    view.store.save_to_pdf(view.file.get_path(), path, page_order=page_order)
+                    view.store.save_to_pdf(view.render_path, path, page_order=page_order,
+                                           mark_saved=is_overwrite)
                     if is_overwrite:
                         view.sync_after_reorder_save()
                     toast = Adw.Toast.new(f"Saved to {file.get_basename()}")
                     self.toast_overlay.add_toast(toast)
                 except Exception:
                     if is_overwrite:
-                        view._page_order_dirty = bool(
-                            page_order and page_order != list(range(len(page_order)))
-                        )
+                        view._page_order_dirty = view.has_page_changes()
                     toast = Adw.Toast.new("Save Failed")
                     self.toast_overlay.add_toast(toast)
             d.destroy()
@@ -688,7 +686,7 @@ class InlineaWindow(Adw.ApplicationWindow):
                 path = file.get_path()
 
                 from inlinea.document.export import export_flattened_pdf
-                success = export_flattened_pdf(view.file.get_path(), view.store, path, page_order=page_order)
+                success = export_flattened_pdf(view.render_path, view.store, path, page_order=page_order)
                 
                 
                 if success:
@@ -824,7 +822,7 @@ class InlineaWindow(Adw.ApplicationWindow):
                 
     def on_close_page(self, tab_view, page):
         view = page.get_child()
-        if hasattr(view, 'store') and getattr(view.store, 'is_dirty', False):
+        if isinstance(view, PDFView) and view.has_unsaved_changes():
             self.prompt_save_changes([page], close_app=False)
             return True
         return False
@@ -835,7 +833,7 @@ class InlineaWindow(Adw.ApplicationWindow):
         for i in range(n):
             page_wrapper = self.tab_view.get_nth_page(i)
             view = page_wrapper.get_child()
-            if hasattr(view, 'store') and getattr(view.store, 'is_dirty', False):
+            if isinstance(view, PDFView) and view.has_unsaved_changes():
                 dirty_pages.append(page_wrapper)
         
         if not dirty_pages:
@@ -1246,13 +1244,12 @@ class InlineaWindow(Adw.ApplicationWindow):
                     view = page.get_child()
                     if hasattr(view, 'store') and hasattr(view, 'file'):
                         try:
-                            src = view.file.get_path()
                             po = getattr(view, 'page_order', None) or None
                             view._page_order_dirty = False
-                            view.store.save_to_pdf(src, src, page_order=po)
+                            view.store.save_to_pdf(view.render_path, view.file.get_path(), page_order=po)
                             view.sync_after_reorder_save()
                         except Exception:
-                            view._page_order_dirty = True
+                            view._page_order_dirty = view.has_page_changes()
                             failed_pages.append(page)
 
                 if failed_pages:
@@ -1293,7 +1290,7 @@ class InlineaWindow(Adw.ApplicationWindow):
                     # Force update status to ensure * remains visible if needed
                     view = page.get_child()
                     if hasattr(view, 'store'):
-                        self.update_tab_status(page, view.store.is_dirty)
+                        self.update_tab_status(page, view.has_unsaved_changes())
             
             dlg.close()
                 

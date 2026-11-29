@@ -132,19 +132,24 @@ class ThumbnailSidebar(Gtk.Box):
             self._clear_insert_indicator()
 
     def set_order(self, order):
-        """Re-sort the thumbnails to `order` (original page numbers) without emitting signals."""
+        """Show the pages in `order` (original page numbers) without emitting signals.
+
+        Pages may be added to or left out of the list.
+        """
+        if self.store.get_n_items() == 0:
+            return  # Not loaded yet; load_document() is given the order then.
         by_page = {self.store.get_item(i).page_number: self.store.get_item(i)
                    for i in range(self.store.get_n_items())}
-        if set(by_page) != set(order):
-            return
-        self.store.splice(0, self.store.get_n_items(), [by_page[n] for n in order])
+        items = [by_page.get(n) or ThumbnailObject(self.document, self.uri, n)
+                 for n in order]
+        self.store.splice(0, self.store.get_n_items(), items)
 
     def set_dual_mode(self, enabled):
         cols = 2 if enabled else 1
         self.grid_view.set_min_columns(cols)
         self.grid_view.set_max_columns(cols)
 
-    def load_document(self, document, uri):
+    def load_document(self, document, uri, order=None):
         self.store.remove_all()
         self._render_started = False
         if not document:
@@ -152,9 +157,10 @@ class ThumbnailSidebar(Gtk.Box):
 
         self.document = document
         self.uri = uri
-        n_pages = document.get_n_pages()
+        if order is None:
+            order = range(document.get_n_pages())
 
-        for i in range(n_pages):
+        for i in order:
             self.store.append(ThumbnailObject(self.document, self.uri, i))
 
         # Delay thumbnail rendering by 2s so main-view pages load first

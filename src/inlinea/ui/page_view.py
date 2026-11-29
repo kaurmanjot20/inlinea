@@ -237,8 +237,9 @@ class PDFPageView(Gtk.Overlay):
         self.drawing_area.handle_drag_update(offset_x, offset_y)
 
     def on_resize_drag_end(self, gesture, offset_x, offset_y):
+        # Also fires for a plain click. handle_drag_end records a real change,
+        # which marks the store dirty, so don't mark it here.
         self.drawing_area.handle_drag_end(offset_x, offset_y)
-        self.store.is_dirty = True
         
         ann = self.drawing_area.selected_annotation
         if ann and ann.type == 'text':

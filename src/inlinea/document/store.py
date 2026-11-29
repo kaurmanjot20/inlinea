@@ -98,11 +98,15 @@ class AnnotationStore:
         self._redo_stack.clear()
         self.is_dirty = False
 
-    def save_to_pdf(self, source_path: str, output_path: str, page_order=None):
+    def save_to_pdf(self, source_path: str, output_path: str, page_order=None,
+                    mark_saved: bool = True):
+        """Write the PDF. Pass mark_saved=False when writing a copy, so the open
+        document still counts its changes as unsaved."""
         from inlinea.document.pdf_storage import save_annotations_to_pdf
 
         save_annotations_to_pdf(source_path, output_path, self.annotations, page_order=page_order)
-        self.is_dirty = False
+        if mark_saved:
+            self.is_dirty = False
 
     # ========== CRUD ==========
 
