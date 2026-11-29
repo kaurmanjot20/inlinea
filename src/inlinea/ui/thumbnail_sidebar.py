@@ -5,6 +5,7 @@ gi.require_version('Graphene', '1.0')
 from gi.repository import Gtk, Gdk, Gio, GObject, Adw, GLib, Graphene
 
 from inlinea.document.engine import dispatch_render_job, RenderContext, RenderPriority
+from inlinea.ui.insert_gap import ThumbnailInsertGap
 import cairo
 
 class ThumbnailObject(GObject.Object):
@@ -27,6 +28,9 @@ class ThumbnailSidebar(Gtk.Box):
         'reset-order-requested': (GObject.SignalFlags.RUN_FIRST, None, ()),
         'undo-move-requested': (GObject.SignalFlags.RUN_FIRST, None, ()),
         'redo-move-requested': (GObject.SignalFlags.RUN_FIRST, None, ()),
+        'delete-page-requested': (GObject.SignalFlags.RUN_FIRST, None, (int,)),
+        'restore-page-requested': (GObject.SignalFlags.RUN_FIRST, None, (int,)),
+        'insert-page-requested': (GObject.SignalFlags.RUN_FIRST, None, (int,)),
     }
 
     def __init__(self):
@@ -34,17 +38,41 @@ class ThumbnailSidebar(Gtk.Box):
         self.set_size_request(200, -1)
         self._programmatic_update = False
         self._render_started = False
+        self.document = None
+        self.uri = None
+        self._thumbs = {}  # by page number, including deleted pages
+        self._item_boxes = []  # to show or hide their delete buttons
+        self._reorder_enabled = False
+        self.can_insert = lambda: False  # set by the window
 
         self.scrolled = Gtk.ScrolledWindow()
         self.scrolled.set_vexpand(True)
         self.scrolled.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
-        self.append(self.scrolled)
+        scroll_overlay = Gtk.Overlay()
+        scroll_overlay.set_child(self.scrolled)
+        self.append(scroll_overlay)
+        self.insert_gap = ThumbnailInsertGap(self, scroll_overlay)
+        self.scrolled.get_vadjustment().connect(
+            'value-changed', lambda _a: self.insert_gap.hide())
+
+        # Deleted pages bin, hidden while empty
+        self.bin_list = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        bin_scrolled = Gtk.ScrolledWindow()
+        bin_scrolled.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        bin_scrolled.set_propagate_natural_height(True)
+        bin_scrolled.set_max_content_height(240)
+        bin_scrolled.set_child(self.bin_list)
+        self.bin_expander = Gtk.Expander()
+        self.bin_expander.set_child(bin_scrolled)
+        self.bin_expander.add_css_class('thumb-bin')
+        self.bin_expander.set_visible(False)
+        self.append(self.bin_expander)
 
         undo_btn = Gtk.Button(icon_name="edit-undo-symbolic")
-        undo_btn.set_tooltip_text("Undo page move")
+        undo_btn.set_tooltip_text("Undo page change")
         undo_btn.connect('clicked', lambda _b: self.emit('undo-move-requested'))
         redo_btn = Gtk.Button(icon_name="edit-redo-symbolic")
-        redo_btn.set_tooltip_text("Redo page move")
+        redo_btn.set_tooltip_text("Redo page change")
         redo_btn.connect('clicked', lambda _b: self.emit('redo-move-requested'))
         reset_btn = Gtk.Button(label="Reset order")
         reset_btn.set_tooltip_text("Restore the original page order")
@@ -116,6 +144,8 @@ class ThumbnailSidebar(Gtk.Box):
         """Enable or disable drag-and-drop page reordering."""
         self._reorder_enabled = enabled
         self.reorder_bar.set_visible(enabled)
+        for box in self._item_boxes:
+            box._delete_button.set_visible(enabled)
         self._drag_src.set_propagation_phase(
             Gtk.PropagationPhase.BUBBLE if enabled else Gtk.PropagationPhase.NONE)
         self._drop_tgt.set_propagation_phase(
@@ -138,11 +168,66 @@ class ThumbnailSidebar(Gtk.Box):
         """
         if self.store.get_n_items() == 0:
             return  # Not loaded yet; load_document() is given the order then.
-        by_page = {self.store.get_item(i).page_number: self.store.get_item(i)
-                   for i in range(self.store.get_n_items())}
-        items = [by_page.get(n) or ThumbnailObject(self.document, self.uri, n)
-                 for n in order]
+        self.insert_gap.hide()
+        items = [self._thumbnail(n) for n in order]
         self.store.splice(0, self.store.get_n_items(), items)
+
+    def set_source(self, document, uri):
+        """Use a new document that has the same pages plus appended ones."""
+        if self.store.get_n_items() == 0:
+            return
+        self.document = document
+        self.uri = uri
+
+    def _thumbnail(self, page_number):
+        if page_number not in self._thumbs:
+            self._thumbs[page_number] = ThumbnailObject(
+                self.document, self.uri, page_number)
+        return self._thumbs[page_number]
+
+    # --- Bin ---
+
+    def set_deleted(self, pages):
+        child = self.bin_list.get_first_child()
+        while child:
+            self.bin_list.remove(child)
+            child = self.bin_list.get_first_child()
+
+        self.bin_expander.set_visible(bool(pages))
+        self.bin_expander.set_label(f"Deleted pages ({len(pages)})")
+        if not self.document:
+            return
+        for page_number in pages:
+            self.bin_list.append(self._make_bin_row(page_number))
+
+    def _make_bin_row(self, page_number):
+        thumb = self._thumbnail(page_number)
+        width, height = self.document.get_page(page_number).get_size()
+        area = Gtk.DrawingArea()
+        area.set_size_request(60, int(60 * height / width) if width else 80)
+        area.add_css_class('thumb-preview')
+        area.set_draw_func(self.draw_thumbnail, thumb)
+
+        if thumb.surface is None and width:
+            def on_rendered(surface, _context):
+                if surface is not None:
+                    thumb.surface = surface
+                    area.queue_draw()
+            dispatch_render_job(
+                self.uri, page_number, RenderContext(scale=60 / width),
+                RenderPriority.THUMBNAIL, on_rendered, [False])
+
+        button = Gtk.Button(label="Restore")
+        button.set_valign(Gtk.Align.CENTER)
+        button.connect('clicked',
+                       lambda _b: self.emit('restore-page-requested', page_number))
+
+        row = Gtk.Box(spacing=10)
+        row.set_halign(Gtk.Align.CENTER)
+        row.set_margin_top(4)
+        row.append(area)
+        row.append(button)
+        return row
 
     def set_dual_mode(self, enabled):
         cols = 2 if enabled else 1
@@ -150,7 +235,10 @@ class ThumbnailSidebar(Gtk.Box):
         self.grid_view.set_max_columns(cols)
 
     def load_document(self, document, uri, order=None):
+        self.insert_gap.hide()
         self.store.remove_all()
+        self._thumbs = {}
+        self.set_deleted([])
         self._render_started = False
         if not document:
             return
@@ -161,7 +249,7 @@ class ThumbnailSidebar(Gtk.Box):
             order = range(document.get_n_pages())
 
         for i in order:
-            self.store.append(ThumbnailObject(self.document, self.uri, i))
+            self.store.append(self._thumbnail(i))
 
         # Delay thumbnail rendering by 2s so main-view pages load first
         GLib.timeout_add(2000, self._start_rendering)
@@ -206,8 +294,32 @@ class ThumbnailSidebar(Gtk.Box):
         label = Gtk.Label()
         label.set_css_classes(["thumb-number"])
 
-        box.append(da)
+        delete_button = Gtk.Button(icon_name="user-trash-symbolic")
+        delete_button.set_tooltip_text("Delete page")
+        delete_button.add_css_class('osd')
+        delete_button.add_css_class('circular')
+        delete_button.add_css_class('thumb-delete')
+        delete_button.set_halign(Gtk.Align.END)
+        delete_button.set_valign(Gtk.Align.START)
+        delete_button.set_visible(self._reorder_enabled)
+        delete_button.connect('clicked', self._on_delete_clicked, box)
+
+        # Wider than the page preview, so the button barely covers it
+        preview = Gtk.Overlay()
+        holder = Gtk.Box(halign=Gtk.Align.CENTER)
+        holder.set_size_request(110, -1)
+        da.set_hexpand(True)
+        holder.append(da)
+        preview.set_child(holder)
+        preview.add_overlay(delete_button)
+        preview.set_halign(Gtk.Align.CENTER)
+
+        box.append(preview)
         box.append(label)
+        box._area = da
+        box._label = label
+        box._delete_button = delete_button
+        self._item_boxes.append(box)
 
         # _list_item is set in on_bind so the grid_view-level drag handlers can
         # find item position via pick() -> _find_item_box().
@@ -223,8 +335,9 @@ class ThumbnailSidebar(Gtk.Box):
 
         box._list_item = list_item
 
-        da = box.get_first_child()
-        label = da.get_next_sibling()
+        da = box._area
+        label = box._label
+        box._delete_button.set_visible(self._reorder_enabled)
 
         thumbnail_obj = list_item.get_item()
         thumbnail_obj._bound = True
@@ -314,9 +427,7 @@ class ThumbnailSidebar(Gtk.Box):
             box.remove_css_class('thumbnail-dragging')
             box.remove_css_class('insert-before')
             box.remove_css_class('insert-after')
-            da = box.get_first_child()
-            if da:
-                da.set_draw_func(None)
+            box._area.set_draw_func(None)
 
     def draw_thumbnail(self, da, c, w, h, thumbnail_obj):
         if thumbnail_obj.surface:
@@ -336,10 +447,17 @@ class ThumbnailSidebar(Gtk.Box):
             widget = widget.get_parent()
         return None
 
+    def _on_delete_clicked(self, _button, box):
+        if box._list_item is not None:
+            self.emit('delete-page-requested', box._list_item.get_item().page_number)
+
     def _on_drag_prepare(self, source, x, y):
         hit = self.grid_view.pick(x, y, Gtk.PickFlags.DEFAULT)
         box = self._find_item_box(hit)
-        if box is None:
+        # A press on the delete button must not start a drag
+        on_button = hit is not None and (
+            isinstance(hit, Gtk.Button) or hit.get_ancestor(Gtk.Button) is not None)
+        if box is None or on_button:
             self._drag_source_box = None
             return None
         self._drag_source_box = box
@@ -350,6 +468,7 @@ class ThumbnailSidebar(Gtk.Box):
         return Gdk.ContentProvider.new_for_value(value)
 
     def _on_drag_begin(self, source, drag):
+        self.insert_gap.hide()
         box = self._drag_source_box
         if box is None:
             return
