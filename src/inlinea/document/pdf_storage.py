@@ -1,6 +1,5 @@
 
 import os
-import shutil
 import tempfile
 import fitz  # PyMuPDF
 from typing import List, Tuple
@@ -149,6 +148,15 @@ def save_annotations_to_pdf(
     doc = fitz.open(source_path)
     n_pages = len(doc)
 
+    # page_order may leave pages out, but must not repeat or invent them.
+    if page_order is not None and (
+        not page_order
+        or len(set(page_order)) != len(page_order)
+        or any(not 0 <= i < n_pages for i in page_order)
+    ):
+        doc.close()
+        raise ValueError(f"Invalid page order for a {n_pages}-page document")
+
     # Phase 1: Remove ALL supported annotations
     for page_index in range(n_pages):
         page = doc[page_index]
@@ -179,43 +187,45 @@ def save_annotations_to_pdf(
         except Exception:
             pass
 
-    # Phase 3: Reorder pages if needed.
-    # fitz.select() moves pages (and their content) to new positions.
-    page_reordered = (
-        page_order is not None
-        and len(page_order) == n_pages
-        and page_order != list(range(n_pages))
-    )
-    if page_reordered:
-        doc.select(page_order)
+    # Phase 3: Apply the page order if it differs from the file's.
+    # fitz.select() moves pages (and their content) to new positions and drops
+    # any page that is not listed.
+    page_reordered = page_order is not None and list(page_order) != list(range(n_pages))
 
     # Phase 4: Save.
-    # Incremental save is unreliable after page reorder, so use a full save in that case.
-    # PyMuPDF refuses a non-incremental save onto the file it has open, so when
-    # overwriting the source with a full save, write to a temp file in the same
-    # directory and atomically replace the original.
+    # An incremental save is only possible onto the source file, and is
+    # unreliable after a page reorder. Every other case writes a temp file in
+    # the destination directory and atomically replaces the destination
+    # (PyMuPDF also refuses a full save onto the file it has open).
+    target = os.path.realpath(output_path)
+    same_file = target == os.path.realpath(source_path)
     try:
-        if not page_reordered and output_path == source_path:
+        if same_file and not page_reordered:
             doc.save(doc.name, incremental=True, encryption=fitz.PDF_ENCRYPT_KEEP)
-        elif os.path.abspath(output_path) == os.path.abspath(source_path):
-            fd, tmp_path = tempfile.mkstemp(
-                suffix='.pdf', dir=os.path.dirname(os.path.abspath(output_path))
-            )
-            os.close(fd)
-            try:
-                doc.save(tmp_path, garbage=4, deflate=True)
-                doc.close()
-                shutil.copymode(source_path, tmp_path)
-                os.replace(tmp_path, output_path)
-            except BaseException:
-                if os.path.exists(tmp_path):
-                    os.unlink(tmp_path)
-                raise
         else:
-            doc.save(output_path, garbage=4, deflate=True)
+            if page_reordered:
+                doc.select(page_order)
+            _save_atomically(doc, source_path, target)
     finally:
         if not doc.is_closed:
             doc.close()
+
+
+def _save_atomically(doc, source_path: str, target: str):
+    # Keep the destination's permissions; a new file takes the source's.
+    mode_from = target if os.path.exists(target) else source_path
+    mode = os.stat(mode_from).st_mode & 0o777
+    fd, tmp_path = tempfile.mkstemp(suffix='.pdf', dir=os.path.dirname(target))
+    os.close(fd)
+    try:
+        doc.save(tmp_path, garbage=4, deflate=True)
+        doc.close()
+        os.chmod(tmp_path, mode)
+        os.replace(tmp_path, target)
+    except BaseException:
+        if os.path.exists(tmp_path):
+            os.unlink(tmp_path)
+        raise
 
 
 def _add_markup_annot(page, ann: Annotation, fitz_type: int, rgb: tuple):

@@ -16,8 +16,10 @@ def export_flattened_pdf(original_pdf_path, annotation_store, output_path, page_
         document = Poppler.Document.new_from_file(uri, None)
         n_pages = document.get_n_pages()
 
-        # Determine rendering order: use page_order if provided, else natural order
-        render_order = page_order if (page_order and len(page_order) == n_pages) else list(range(n_pages))
+        # page_order may leave pages out; natural order if not provided
+        render_order = page_order if page_order else list(range(n_pages))
+        if any(not 0 <= i < n_pages for i in render_order):
+            raise ValueError("page_order refers to a page that does not exist")
 
         surface = cairo.PDFSurface(output_path, 595, 842)
         context = cairo.Context(surface)
