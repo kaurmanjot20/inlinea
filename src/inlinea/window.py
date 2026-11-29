@@ -581,15 +581,22 @@ class InlineaWindow(Adw.ApplicationWindow):
         self.tab_view.set_selected_page(page)
         SessionManager.get().schedule_save()
 
+    @staticmethod
+    def _show_page(view, index):
+        view.scroll_to_page(index)
+        view.grab_focus()
+
     def _attach_sidebar(self, view):
         """Create a ThumbnailSidebar for a PDFView and wire all signals."""
         sidebar = ThumbnailSidebar()
-        sidebar.connect('page-selected', self.on_sidebar_page_selected)
-        sidebar.connect('pages-reordered', self._on_pages_reordered, view)
+        # Connect to the view, not this window: the tab may move to another one
+        sidebar.connect('page-selected',
+                        lambda _s, index, v=view: InlineaWindow._show_page(v, index))
+        sidebar.connect('pages-reordered',
+                        lambda _s, order, v=view: v.reorder_pages(order))
         sidebar.connect('reset-order-requested', lambda _s, v=view: v.reset_page_order())
         sidebar.connect('undo-move-requested', lambda _s, v=view: v.undo_page_order())
         sidebar.connect('redo-move-requested', lambda _s, v=view: v.redo_page_order())
-        # Go through the view rather than self: the tab may move windows
         sidebar.can_insert = view.can_edit_pages
         sidebar.connect('insert-page-requested',
                         lambda _s, position, v=view: v.request_insert_page(position))
@@ -601,9 +608,6 @@ class InlineaWindow(Adw.ApplicationWindow):
         sidebar.set_page_tint(view.page_tint)
         view.sidebar = sidebar
         return sidebar
-
-    def _on_pages_reordered(self, sidebar, new_order, view):
-        view.reorder_pages(new_order)
 
     def on_pdf_document_loaded(self, view):
         if not hasattr(view, 'sidebar') or not view.sidebar:
@@ -876,14 +880,6 @@ class InlineaWindow(Adw.ApplicationWindow):
         dialog.connect("response", on_response)
         dialog.show()
         
-    def on_sidebar_page_selected(self, sidebar, page_index):
-        page = self.tab_view.get_selected_page()
-        if page:
-            view = page.get_child()
-            if isinstance(view, PDFView):
-                view.scroll_to_page(page_index)
-                view.grab_focus()
-
     def on_toggle_sidebar(self, action, param):
         show = not self._sidebar_wanted
         self._sidebar_wanted = show
