@@ -59,3 +59,94 @@
     border: none;
     box-shadow: none;
 }
+
+/* ===================== Thumbnail sidebar ===================== */
+
+.thumbnail-grid {
+    background: transparent;
+    padding: 4px 2px;
+}
+
+/* Each item wrapper (GtkGridView child node) — the clickable slot */
+.thumbnail-grid > child {
+    border-radius: 10px;
+    padding: 2px;
+    transition: background-color 150ms ease;
+}
+
+/* Override the heavy default selection fill with a subtle hover tint */
+.thumbnail-grid > child:hover {
+    background-color: alpha(currentColor, 0.07);
+}
+
+.thumbnail-grid > child:selected {
+    background-color: alpha(@accent_bg_color, 0.16);
+}
+
+.thumbnail-grid > child:selected:hover {
+    background-color: alpha(@accent_bg_color, 0.22);
+}
+
+/* The page preview card — white sheet with a soft border and shadow */
+.thumb-preview {
+    background-color: #ffffff;
+    border: 1px solid alpha(black, 0.18);
+    border-radius: 3px;
+    box-shadow: 0 1px 3px alpha(black, 0.22);
+    transition: border-color 150ms ease, box-shadow 150ms ease;
+}
+
+.thumbnail-grid > child:hover .thumb-preview {
+    box-shadow: 0 2px 6px alpha(black, 0.30);
+}
+
+/* Selected page gets an accent ring around the sheet */
+.thumbnail-grid > child:selected .thumb-preview {
+    border-color: @accent_bg_color;
+    box-shadow: 0 0 0 2px @accent_bg_color, 0 2px 6px alpha(black, 0.28);
+}
+
+/* Page number label under each thumbnail */
+.thumb-number {
+    font-size: 0.82em;
+    color: alpha(currentColor, 0.55);
+    transition: color 150ms ease;
+}
+
+.thumbnail-grid > child:selected .thumb-number {
+    color: @accent_bg_color;
+    font-weight: 700;
+}
+
+/* Source item while being dragged — fades out to show it is "in motion" */
+.thumbnail-dragging {
+    opacity: 0.3;
+}
+
+/* Insertion indicator — a line in the gap showing where the page will land.
+   Uses inset box-shadow so it does not shift layout (no reflow). */
+.insert-before {
+    box-shadow: inset 0 3px 0 0 @accent_bg_color;
+}
+
+.insert-after {
+    box-shadow: inset 0 -3px 0 0 @accent_bg_color;
+}
+
+/* ===================== Insert page ===================== */
+
+.insert-page-line {
+    background-color: @accent_bg_color;
+    border-radius: 1px;
+}
+
+.thumb-insert,
+.thumb-delete {
+    min-width: 24px;
+    min-height: 24px;
+    padding: 0;
+}
+
+.thumb-bin {
+    margin: 6px;
+}

@@ -7,6 +7,7 @@ gi.require_version('PangoCairo', '1.0')
 from gi.repository import Gtk, Gdk, Pango, PangoCairo
 
 from inlinea.document.engine import dispatch_render_job, RenderContext, RenderPriority
+from inlinea.ui.page_tint import paint_tint, photo_rects, tint_rgb
 
 class PDFDrawingArea(Gtk.DrawingArea):
     def __init__(self, page, scale, store, uri: str, page_index: int):
@@ -481,6 +482,16 @@ class PDFDrawingArea(Gtk.DrawingArea):
         if self.surface:
             self.queue_draw()
 
+    def _paint_page_tint(self, c):
+        view = self.get_ancestor(Gtk.ScrolledWindow)  # the PDFView
+        colour = tint_rgb(getattr(view, 'page_tint', 'original'))
+        if colour is None:
+            return
+        width, height = self.page.get_size()
+        scale = self.context.scale
+        paint_tint(c, colour, width * scale, height * scale, scale,
+                   photo_rects(self.uri, self.page_index))
+
     def on_draw(self, area, c, width, height):
         # 1. Draw Cached Surface (with temp scaling if outdated)
         if self.surface is not None:
@@ -494,6 +505,9 @@ class PDFDrawingArea(Gtk.DrawingArea):
         else:
             c.set_source_rgb(1.0, 1.0, 1.0)
             c.paint()
+
+        # Tint before annotations are drawn, so their colours are unchanged
+        self._paint_page_tint(c)
             
         # 2. Check if a high-res queue needs to be requested
         if self.surface is None or not hasattr(self, 'surface_context') or self.surface_context != self.context:

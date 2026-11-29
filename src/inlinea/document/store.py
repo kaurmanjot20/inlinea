@@ -98,11 +98,15 @@ class AnnotationStore:
         self._redo_stack.clear()
         self.is_dirty = False
 
-    def save_to_pdf(self, source_path: str, output_path: str):
+    def save_to_pdf(self, source_path: str, output_path: str, page_order=None,
+                    mark_saved: bool = True):
+        """Write the PDF. Pass mark_saved=False when writing a copy, so the open
+        document still counts its changes as unsaved."""
         from inlinea.document.pdf_storage import save_annotations_to_pdf
 
-        save_annotations_to_pdf(source_path, output_path, self.annotations)
-        self.is_dirty = False
+        save_annotations_to_pdf(source_path, output_path, self.annotations, page_order=page_order)
+        if mark_saved:
+            self.is_dirty = False
 
     # ========== CRUD ==========
 
@@ -152,11 +156,33 @@ class AnnotationStore:
 
     # ========== UNDO / REDO ==========
 
-    def undo(self) -> Optional[tuple]:
-        if not self._undo_stack:
+    def _page_of(self, entry) -> Optional[int]:
+        if isinstance(entry[1], Annotation):
+            return entry[1].page_index
+        known = list(self.annotations) + [
+            e[1] for e in self._undo_stack + self._redo_stack
+            if isinstance(e[1], Annotation)]
+        return next((a.page_index for a in known if a.id == entry[1]), None)
+
+    def _take_latest(self, stack, visible_pages) -> Optional[tuple]:
+        """Pop the newest entry that affects a visible page.
+
+        Entries for hidden pages stay on the stack, so undo never changes a
+        deleted page without the user seeing it.
+        """
+        for i in range(len(stack) - 1, -1, -1):
+            if visible_pages is None:
+                return stack.pop(i)
+            page = self._page_of(stack[i])
+            if page is None or page in visible_pages:
+                return stack.pop(i)
+        return None
+
+    def undo(self, visible_pages=None) -> Optional[tuple]:
+        entry = self._take_latest(self._undo_stack, visible_pages)
+        if entry is None:
             return None
 
-        entry = self._undo_stack.pop()
         op = entry[0]
 
         if op == 'add':
@@ -219,11 +245,11 @@ class AnnotationStore:
                     return (op, ann)
         return None
 
-    def redo(self) -> Optional[tuple]:
-        if not self._redo_stack:
+    def redo(self, visible_pages=None) -> Optional[tuple]:
+        entry = self._take_latest(self._redo_stack, visible_pages)
+        if entry is None:
             return None
 
-        entry = self._redo_stack.pop()
         op = entry[0]
 
         if op == 'add':
