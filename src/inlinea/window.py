@@ -6,6 +6,9 @@ from gi.repository import Gtk, Adw, Gio, GLib
 from inlinea.ui.pdf_view import PDFView
 from inlinea.ui.empty_view import EmptyView
 from inlinea.ui.thumbnail_sidebar import ThumbnailSidebar
+from inlinea.ui.insert_dialog import show_insert_dialog, PasteTextDialog
+from inlinea.document import page_factory
+from inlinea.ui.page_tint import TINTS
 from inlinea.window_manager import WindowManager
 from inlinea.session_manager import SessionManager
 
@@ -121,6 +124,8 @@ class InlineaWindow(Adw.ApplicationWindow):
             self.add_empty_tab()
 
     def setup_actions(self):
+        # Window-wide view state: the toolbar toggles look the same on every tab.
+        self._sidebar_wanted = False
         action_open = Gio.SimpleAction.new("open_document", None)
         action_open.connect("activate", self.on_open_document)
         self.add_action(action_open)
@@ -195,6 +200,28 @@ class InlineaWindow(Adw.ApplicationWindow):
         
         if app:
             app.set_accels_for_action("win.toggle_sidebar", ["<Ctrl><Alt>m"])
+
+        action_reading = Gio.SimpleAction.new_stateful(
+            "reading_mode", None, GLib.Variant.new_boolean(False)
+        )
+        action_reading.connect("change-state", self.on_reading_mode_toggled)
+        self.add_action(action_reading)
+        self.action_reading = action_reading
+
+        # The shade reading mode uses; kept while the mode is off
+        action_tint = Gio.SimpleAction.new_stateful(
+            "page_tint", GLib.VariantType.new("s"), GLib.Variant.new_string("cream")
+        )
+        action_tint.connect("change-state", self.on_page_tint_changed)
+        self.add_action(action_tint)
+        self.action_tint = action_tint
+
+        action_reorder = Gio.SimpleAction.new_stateful(
+            "reorder_pages", None, GLib.Variant.new_boolean(False)
+        )
+        action_reorder.connect("change-state", self.on_reorder_toggled)
+        self.add_action(action_reorder)
+        self.action_reorder = action_reorder
 
         action_move_tab = Gio.SimpleAction.new("move_tab_to_window", None)
         action_move_tab.connect("activate", self.on_move_tab_to_window)
@@ -334,6 +361,10 @@ class InlineaWindow(Adw.ApplicationWindow):
         btn_sidebar.set_tooltip_text("Toggle Sidebar")
         btn_sidebar.set_action_name("win.toggle_sidebar")
         
+        btn_reorder = Gtk.ToggleButton(icon_name="list-drag-handle-symbolic")
+        btn_reorder.set_tooltip_text("Reorder and Delete Pages")
+        btn_reorder.set_action_name("win.reorder_pages")
+        
         btn_dual = Gtk.ToggleButton(icon_name="view-grid-symbolic")
         btn_dual.set_tooltip_text("Dual Page View")
         btn_dual.set_action_name("win.view_dual")
@@ -343,8 +374,29 @@ class InlineaWindow(Adw.ApplicationWindow):
         btn_cont.set_action_name("win.view_continuous")
         
         box_view.append(btn_sidebar)
+        box_view.append(btn_reorder)
         box_view.append(btn_dual)
         box_view.append(btn_cont)
+
+        btn_reading = Gtk.ToggleButton()
+        # The first icon the theme has is used
+        btn_reading.set_child(Gtk.Image.new_from_gicon(Gio.ThemedIcon.new_from_names(
+            ["view-reader-symbolic", "accessories-dictionary-symbolic"])))
+        btn_reading.set_tooltip_text("Reading Mode")
+        btn_reading.set_action_name("win.reading_mode")
+
+        tint_menu = Gio.Menu()
+        for tint_id, label, colour in TINTS:
+            if colour:
+                tint_menu.append(label, f"win.page_tint::{tint_id}")
+        btn_tint = Gtk.MenuButton(icon_name="applications-graphics-symbolic")
+        btn_tint.set_tooltip_text("Reading Mode Colour")
+        btn_tint.set_menu_model(tint_menu)
+
+        box_view.append(btn_reading)
+        box_view.append(btn_tint)
+        self.btn_reading = btn_reading
+        self.btn_tint = btn_tint
         
         return box_view
 
@@ -371,6 +423,11 @@ class InlineaWindow(Adw.ApplicationWindow):
     def on_tool_toggled(self, btn, tool_name):
         if btn.get_active():
             self.activate_tool(tool_name)
+            # Only for a button click: update_ribbon_tool_state blocks this
+            # handler, so switching tabs never annotates a selection.
+            view = self.get_active_page()
+            if tool_name in ('highlight', 'underline') and isinstance(view, PDFView):
+                view.annotate_selection(tool_name)
     
     def get_active_page(self):
         """Get current PDFView."""
@@ -426,7 +483,7 @@ class InlineaWindow(Adw.ApplicationWindow):
             return
         view = selected.get_child()
         if isinstance(view, PDFView):
-            result = view.store.undo()
+            result = view.store.undo(set(view.page_order))
             if result:
                 op, ann = result
                 view.reload_page(ann.page_index)
@@ -437,17 +494,66 @@ class InlineaWindow(Adw.ApplicationWindow):
             return
         view = selected.get_child()
         if isinstance(view, PDFView):
-            result = view.store.redo()
+            result = view.store.redo(set(view.page_order))
             if result:
                 op, ann = result
                 view.reload_page(ann.page_index)
 
 
 
+    def on_reading_mode_toggled(self, action, value):
+        action.set_state(value)
+        self._apply_page_tint()
+
+    def on_page_tint_changed(self, action, value):
+        action.set_state(value)
+        # Picking a shade also turns reading mode on
+        self.action_reading.change_state(GLib.Variant.new_boolean(True))
+
+    def _current_tint(self):
+        if not self.action_reading.get_state().get_boolean():
+            return "original"
+        return self.action_tint.get_state().get_string()
+
+    def _apply_page_tint(self):
+        for i in range(self.tab_view.get_n_pages()):
+            view = self.tab_view.get_nth_page(i).get_child()
+            if isinstance(view, PDFView):
+                view.set_page_tint(self._current_tint())
+
+    def on_reorder_toggled(self, action, value):
+        """Window-wide reorder mode; each tab keeps its own page-move history."""
+        enabled = value.get_boolean()
+        action.set_state(value)
+        for i in range(self.tab_view.get_n_pages()):
+            view = self.tab_view.get_nth_page(i).get_child()
+            sidebar = getattr(view, 'sidebar', None)
+            if sidebar:
+                sidebar.set_reorder_enabled(enabled)
+
+    def _apply_global_view_state(self, view):
+        """Push the window-wide dual / continuous / reorder state onto a tab."""
+        if not isinstance(view, PDFView) or not view.document:
+            return
+        dual = self.lookup_action("view_dual").get_state().get_boolean()
+        cont = self.lookup_action("view_continuous").get_state().get_boolean()
+        view.set_dual_page_mode(dual)
+        view.set_continuous_scroll(cont)
+        view.set_page_tint(self._current_tint())
+        sidebar = getattr(view, 'sidebar', None)
+        if sidebar:
+            sidebar.set_dual_mode(dual)
+            sidebar.set_reorder_enabled(self.action_reorder.get_state().get_boolean())
+
     def add_empty_tab(self):
         page = self.tab_view.append(EmptyView())
         page.set_title("New Tab")
         self.tab_view.set_selected_page(page)
+
+    def _make_dirty_callback(self, page, view):
+        def on_dirty_changed(is_dirty):
+            self.update_tab_status(page, is_dirty or getattr(view, '_page_order_dirty', False))
+        return on_dirty_changed
 
     def open_pdf_tab(self, file):
         new_file_path = file.get_path()
@@ -461,27 +567,51 @@ class InlineaWindow(Adw.ApplicationWindow):
                         return
 
         pdf_view = PDFView(file)
-        
+
         if self.active_tool_name:
             pdf_view.set_tool(self.active_tool_name)
-        
+
         page = self.tab_view.append(pdf_view)
         page.set_title(file.get_basename())
         page.set_icon(None)
-        
-        def on_dirty_changed(is_dirty):
-            self.update_tab_status(page, is_dirty)
-            
-        pdf_view.store.on_dirty_changed = on_dirty_changed
+
+        pdf_view.store.on_dirty_changed = self._make_dirty_callback(page, pdf_view)
         pdf_view.connect('document-loaded', self.on_pdf_document_loaded)
-        
+
         self.tab_view.set_selected_page(page)
         SessionManager.get().schedule_save()
 
+    @staticmethod
+    def _show_page(view, index):
+        view.scroll_to_page(index)
+        view.grab_focus()
+
+    def _attach_sidebar(self, view):
+        """Create a ThumbnailSidebar for a PDFView and wire all signals."""
+        sidebar = ThumbnailSidebar()
+        # Connect to the view, not this window: the tab may move to another one
+        sidebar.connect('page-selected',
+                        lambda _s, index, v=view: InlineaWindow._show_page(v, index))
+        sidebar.connect('pages-reordered',
+                        lambda _s, order, v=view: v.reorder_pages(order))
+        sidebar.connect('reset-order-requested', lambda _s, v=view: v.reset_page_order())
+        sidebar.connect('undo-move-requested', lambda _s, v=view: v.undo_page_order())
+        sidebar.connect('redo-move-requested', lambda _s, v=view: v.redo_page_order())
+        sidebar.can_insert = view.can_edit_pages
+        sidebar.connect('insert-page-requested',
+                        lambda _s, position, v=view: v.request_insert_page(position))
+        sidebar.connect('delete-page-requested',
+                        lambda _s, page, v=view: v.request_delete_page(page))
+        sidebar.connect('restore-page-requested',
+                        lambda _s, page, v=view: v.restore_page(page))
+        sidebar.set_reorder_enabled(self.action_reorder.get_state().get_boolean())
+        sidebar.set_page_tint(view.page_tint)
+        view.sidebar = sidebar
+        return sidebar
+
     def on_pdf_document_loaded(self, view):
         if not hasattr(view, 'sidebar') or not view.sidebar:
-            view.sidebar = ThumbnailSidebar()
-            view.sidebar.connect('page-selected', self.on_sidebar_page_selected)
+            self._attach_sidebar(view)
             GLib.timeout_add(3000, self._deferred_sidebar_load, view)
             
         self.update_header_info(view)
@@ -490,12 +620,12 @@ class InlineaWindow(Adw.ApplicationWindow):
         if selected_page and selected_page.get_child() == view:
             self.action_toggle_sidebar.set_enabled(True)
             self.split_view.set_sidebar(view.sidebar)
-            was_visible = getattr(view, 'sidebar_visible', False)
-            self.split_view.set_show_sidebar(was_visible)
+            self.split_view.set_show_sidebar(self._sidebar_wanted)
+            self._apply_global_view_state(view)
 
     def _deferred_sidebar_load(self, view):
         if view.get_parent() and hasattr(view, 'sidebar') and view.sidebar and view.document:
-            view.sidebar.load_document(view.document, view.file.get_uri())
+            view.sidebar.load_document(view.document, view.render_uri, view.page_order)
         return False
 
     def update_tab_status(self, page, is_dirty):
@@ -532,18 +662,120 @@ class InlineaWindow(Adw.ApplicationWindow):
             if isinstance(view, PDFView):
                 view.zoom_reset()
 
+    # ========== INSERT / DELETE PAGES ==========
+
+    def show_insert_dialog(self, view, position):
+        def on_choice(kind):
+            if kind == "blank":
+                self._insert_pages(view, position, page_factory.blank_page)
+            elif kind == "image":
+                self._choose_image(view, position)
+            elif kind == "text":
+                def on_text(text, columns, font_size):
+                    return self._insert_pages(
+                        view, position,
+                        lambda w, h: page_factory.text_pages(text, w, h, columns, font_size))
+                PasteTextDialog(self, on_text).present()
+
+        show_insert_dialog(self, on_choice)
+
+    def _choose_image(self, view, position):
+        chooser = Gtk.FileChooserNative(
+            title="Choose an Image",
+            transient_for=self,
+            action=Gtk.FileChooserAction.OPEN
+        )
+        image_filter = Gtk.FileFilter()
+        image_filter.set_name("Images")
+        image_filter.add_pixbuf_formats()
+        chooser.add_filter(image_filter)
+
+        def on_response(d, response):
+            if response == Gtk.ResponseType.ACCEPT:
+                path = d.get_file().get_path()
+                self._insert_pages(
+                    view, position,
+                    lambda w, h: page_factory.image_page(path, w, h))
+            d.destroy()
+            self._image_chooser = None
+
+        chooser.connect("response", on_response)
+        self._image_chooser = chooser  # keep a reference while it is open
+        chooser.show()
+
+    def _insert_pages(self, view, position, build):
+        """Insert the pages returned by build(width, height).
+
+        Returns False on failure.
+        """
+        try:
+            pages = build(*view.page_size_for(position))
+            count = len(pages)
+            entry = view.insert_pages(pages, position)
+        except Exception as e:
+            print(f"Insert page failed: {e}")
+            self.toast_overlay.add_toast(Adw.Toast.new("Could not add the page"))
+            return False
+        message = "Page added" if count == 1 else f"{count} pages added"
+        self._show_undo_toast(view, message, entry)
+        return True
+
+    def delete_page(self, view, page_number):
+        if len(view.page_order) <= 1:
+            self.toast_overlay.add_toast(
+                Adw.Toast.new("The only remaining page can't be deleted"))
+            return
+        entry = view.delete_page(page_number)
+        if entry is not None:
+            self._show_undo_toast(view, "Page deleted", entry)
+
+    def _show_undo_toast(self, view, message, entry):
+        toast = Adw.Toast.new(message)
+        toast.set_button_label("Undo")
+        toast.connect("button-clicked", lambda _t: view.undo_if_latest(entry))
+        self.toast_overlay.add_toast(toast)
+
+    @staticmethod
+    def _removal_warning(count):
+        pages = "page" if count == 1 else "pages"
+        return f"{count} deleted {pages} will be removed from this file."
+
+    def _confirm_page_removal(self, view, proceed):
+        """Run proceed(), confirming first if the save will drop pages."""
+        count = len(view.deleted_pages)
+        if not count:
+            proceed()
+            return
+        alert = Adw.MessageDialog(
+            transient_for=self,
+            heading="Remove Deleted Pages?",
+            body=self._removal_warning(count))
+        alert.add_response("cancel", "Cancel")
+        alert.add_response("save", "Save")
+        alert.set_response_appearance("save", Adw.ResponseAppearance.DESTRUCTIVE)
+        alert.set_close_response("cancel")
+        alert.connect("response",
+                      lambda _d, resp: proceed() if resp == "save" else None)
+        alert.present()
+
     def on_save(self, action, param):
         selected_page = self.tab_view.get_selected_page()
         if not selected_page: return
         view = selected_page.get_child()
         if not hasattr(view, 'store') or not hasattr(view, 'file'): return
-        
-        src = view.file.get_path()
+
+        self._confirm_page_removal(view, lambda: self._save_in_place(view))
+
+    def _save_in_place(self, view):
+        page_order = getattr(view, 'page_order', None) or None
         try:
-            view.store.save_to_pdf(src, src)
+            view._page_order_dirty = False
+            view.store.save_to_pdf(view.render_path, view.file.get_path(), page_order=page_order)
+            view.sync_after_reorder_save()
             toast = Adw.Toast.new(f"Saved {view.file.get_basename()}")
             self.toast_overlay.add_toast(toast)
         except Exception:
+            view._page_order_dirty = view.has_page_changes()
             toast = Adw.Toast.new("Save Failed")
             self.toast_overlay.add_toast(toast)
 
@@ -571,19 +803,33 @@ class InlineaWindow(Adw.ApplicationWindow):
         except Exception:
             pass
         
+        def save_to(file, path, is_overwrite):
+                page_order = getattr(view, 'page_order', None) or None
+                try:
+                    if is_overwrite:
+                        view._page_order_dirty = False
+                    view.store.save_to_pdf(view.render_path, path, page_order=page_order,
+                                           mark_saved=is_overwrite)
+                    if is_overwrite:
+                        view.sync_after_reorder_save()
+                    toast = Adw.Toast.new(f"Saved to {file.get_basename()}")
+                    self.toast_overlay.add_toast(toast)
+                except Exception:
+                    if is_overwrite:
+                        view._page_order_dirty = view.has_page_changes()
+                    toast = Adw.Toast.new("Save Failed")
+                    self.toast_overlay.add_toast(toast)
+
         def on_response(d, response):
             if response == Gtk.ResponseType.ACCEPT:
                 file = d.get_file()
                 path = file.get_path()
-                try:
-                    view.store.save_to_pdf(view.file.get_path(), path)
-                    toast = Adw.Toast.new(f"Saved to {file.get_basename()}")
-                    self.toast_overlay.add_toast(toast)
-                except Exception as e:
-                    toast = Adw.Toast.new("Save Failed")
-                    self.toast_overlay.add_toast(toast)
+                if path == view.file.get_path():
+                    self._confirm_page_removal(view, lambda: save_to(file, path, True))
+                else:
+                    save_to(file, path, False)
             d.destroy()
-            
+
         dialog.connect("response", on_response)
         dialog.show()
 
@@ -612,13 +858,15 @@ class InlineaWindow(Adw.ApplicationWindow):
         except Exception:
             pass
         
+        page_order = getattr(view, 'page_order', None) or None
+
         def on_response(d, response):
             if response == Gtk.ResponseType.ACCEPT:
                 file = d.get_file()
                 path = file.get_path()
-                
+
                 from inlinea.document.export import export_flattened_pdf
-                success = export_flattened_pdf(view.file.get_path(), view.store, path)
+                success = export_flattened_pdf(view.render_path, view.store, path, page_order=page_order)
                 
                 
                 if success:
@@ -632,16 +880,9 @@ class InlineaWindow(Adw.ApplicationWindow):
         dialog.connect("response", on_response)
         dialog.show()
         
-    def on_sidebar_page_selected(self, sidebar, page_index):
-        page = self.tab_view.get_selected_page()
-        if page:
-            view = page.get_child()
-            if isinstance(view, PDFView):
-                view.scroll_to_page(page_index)
-                view.grab_focus()
-
     def on_toggle_sidebar(self, action, param):
-        show = not self.split_view.get_show_sidebar()
+        show = not self._sidebar_wanted
+        self._sidebar_wanted = show
         self.split_view.set_show_sidebar(show)
         action.set_state(GLib.Variant.new_boolean(show))
 
@@ -651,8 +892,6 @@ class InlineaWindow(Adw.ApplicationWindow):
         
         if hasattr(self, 'current_view_signals') and self.current_view_signals:
             old_view, handler_ids = self.current_view_signals
-            
-            old_view.sidebar_visible = self.split_view.get_show_sidebar()
             
             for hid in handler_ids:
                 try:
@@ -676,16 +915,13 @@ class InlineaWindow(Adw.ApplicationWindow):
         view = page.get_child()
         if isinstance(view, PDFView):
             if not getattr(view, 'sidebar', None) and view.document:
-                view.sidebar = ThumbnailSidebar()
-                view.sidebar.connect('page-selected', self.on_sidebar_page_selected)
-                # Deferred: will be loaded later to avoid blocking the main loop
+                self._attach_sidebar(view)
                 GLib.timeout_add(3000, self._deferred_sidebar_load, view)
                 
             if getattr(view, 'sidebar', None):
                 self.action_toggle_sidebar.set_enabled(True)
                 self.split_view.set_sidebar(view.sidebar)
-                was_visible = getattr(view, 'sidebar_visible', False)
-                self.split_view.set_show_sidebar(was_visible)
+                self.split_view.set_show_sidebar(self._sidebar_wanted)
             else:
                 self.action_toggle_sidebar.set_enabled(False)
                 self.split_view.set_sidebar(self.sidebar_placeholder)
@@ -694,13 +930,7 @@ class InlineaWindow(Adw.ApplicationWindow):
             current_tool = getattr(view, 'tool_mode', 'select')
             self.update_ribbon_tool_state(current_tool)
             
-            action_dual = self.lookup_action("view_dual")
-            if action_dual:
-                action_dual.set_state(GLib.Variant.new_boolean(getattr(view, 'is_dual_mode', False)))
-                
-            action_cont = self.lookup_action("view_continuous")
-            if action_cont:
-                action_cont.set_state(GLib.Variant.new_boolean(getattr(view, 'is_continuous', True)))
+            self._apply_global_view_state(view)
             
             h1 = view.connect('page-changed', self.on_view_page_changed)
             h2 = view.connect('zoom-changed', self.on_view_zoom_changed)
@@ -718,14 +948,6 @@ class InlineaWindow(Adw.ApplicationWindow):
             self.page_label.set_text("")
             self.zoom_label.set_text("")
             self.header_separator.set_visible(False)
-            
-            action_dual = self.lookup_action("view_dual")
-            if action_dual:
-                action_dual.set_state(GLib.Variant.new_boolean(False))
-                
-            action_cont = self.lookup_action("view_continuous")
-            if action_cont:
-                action_cont.set_state(GLib.Variant.new_boolean(True))
 
     def on_view_page_changed(self, view, page_index):
         active_page = self.tab_view.get_selected_page()
@@ -772,9 +994,11 @@ class InlineaWindow(Adw.ApplicationWindow):
                 
     def on_close_page(self, tab_view, page):
         view = page.get_child()
-        if hasattr(view, 'store') and getattr(view.store, 'is_dirty', False):
+        if isinstance(view, PDFView) and view.has_unsaved_changes():
             self.prompt_save_changes([page], close_app=False)
             return True
+        if isinstance(view, PDFView):
+            view.discard_working_copy()
         return False
                 
     def on_close_request(self, win):
@@ -783,7 +1007,7 @@ class InlineaWindow(Adw.ApplicationWindow):
         for i in range(n):
             page_wrapper = self.tab_view.get_nth_page(i)
             view = page_wrapper.get_child()
-            if hasattr(view, 'store') and getattr(view.store, 'is_dirty', False):
+            if isinstance(view, PDFView) and view.has_unsaved_changes():
                 dirty_pages.append(page_wrapper)
         
         if not dirty_pages:
@@ -937,9 +1161,7 @@ class InlineaWindow(Adw.ApplicationWindow):
         view = page.get_child()
         if isinstance(view, PDFView):
             # Rebind dirty-change callback to update THIS window's tab title
-            def on_dirty_changed(is_dirty):
-                self.update_tab_status(page, is_dirty)
-            view.store.on_dirty_changed = on_dirty_changed
+            view.store.on_dirty_changed = self._make_dirty_callback(page, view)
             
             # Reconnect document-loaded signal to this window
             # First disconnect any existing handler from the old window
@@ -1034,10 +1256,20 @@ class InlineaWindow(Adw.ApplicationWindow):
         """Open PDFs from session data and restore viewport state.
 
         Args:
-            window_data: Dict with 'tabs', 'active_tab_index', 'sidebar_visible'.
+            window_data: Dict with 'tabs', 'active_tab_index'. The sidebar
+                always starts closed, so any saved 'sidebar_visible' is ignored.
             toast_overlay: Optional Adw.ToastOverlay to show missing-file toasts.
         """
         import os
+
+        # View modes are window-wide; take them from the tab that was active.
+        tabs = window_data.get("tabs", [])
+        idx = window_data.get("active_tab_index", 0)
+        active_data = tabs[idx] if 0 <= idx < len(tabs) else (tabs[0] if tabs else {})
+        self.lookup_action("view_dual").set_state(
+            GLib.Variant.new_boolean(active_data.get("is_dual_mode", False)))
+        self.lookup_action("view_continuous").set_state(
+            GLib.Variant.new_boolean(active_data.get("is_continuous", True)))
 
         missing_files = []
         restored_pages = []  # (TabPage, tab_data) pairs for deferred restore
@@ -1060,13 +1292,6 @@ class InlineaWindow(Adw.ApplicationWindow):
         active_idx = window_data.get("active_tab_index", 0)
         if restored_pages and 0 <= active_idx < len(restored_pages):
             self.tab_view.set_selected_page(restored_pages[active_idx][0])
-
-        # Restore sidebar visibility
-        sidebar_visible = window_data.get("sidebar_visible", False)
-        self.split_view.set_show_sidebar(sidebar_visible)
-        self.action_toggle_sidebar.set_state(
-            GLib.Variant.new_boolean(sidebar_visible)
-        )
 
         # Defer zoom/scroll restoration until each document finishes loading
         for page, tab_data in restored_pages:
@@ -1135,6 +1360,12 @@ class InlineaWindow(Adw.ApplicationWindow):
             heading = "Unsaved Changes"
             msg = "The following documents have unsaved changes:"
 
+        removed = sum(len(getattr(p.get_child(), 'deleted_pages', []))
+                      for p in dirty_pages)
+        if removed:
+            pages = "page" if removed == 1 else "pages"
+            msg += f"\n\nSaving will permanently remove {removed} deleted {pages}."
+
         alert = Adw.MessageDialog(
             transient_for=self,
             heading=heading,
@@ -1185,6 +1416,7 @@ class InlineaWindow(Adw.ApplicationWindow):
                     self.close()
                 else:
                     page = dirty_pages[0] 
+                    page.get_child().discard_working_copy()
                     self.tab_view.close_page_finish(page, True)
                     
             elif resp == "save":
@@ -1193,9 +1425,12 @@ class InlineaWindow(Adw.ApplicationWindow):
                     view = page.get_child()
                     if hasattr(view, 'store') and hasattr(view, 'file'):
                         try:
-                            src = view.file.get_path()
-                            view.store.save_to_pdf(src, src)
+                            po = getattr(view, 'page_order', None) or None
+                            view._page_order_dirty = False
+                            view.store.save_to_pdf(view.render_path, view.file.get_path(), page_order=po)
+                            view.sync_after_reorder_save()
                         except Exception:
+                            view._page_order_dirty = view.has_page_changes()
                             failed_pages.append(page)
 
                 if failed_pages:
@@ -1226,6 +1461,7 @@ class InlineaWindow(Adw.ApplicationWindow):
                         # Reject the close — keep tab alive
                         self.tab_view.close_page_finish(page, False)
                     else:
+                        page.get_child().discard_working_copy()
                         self.tab_view.close_page_finish(page, True)
             
             else: # Cancel
@@ -1236,7 +1472,7 @@ class InlineaWindow(Adw.ApplicationWindow):
                     # Force update status to ensure * remains visible if needed
                     view = page.get_child()
                     if hasattr(view, 'store'):
-                        self.update_tab_status(page, view.store.is_dirty)
+                        self.update_tab_status(page, view.has_unsaved_changes())
             
             dlg.close()
                 

@@ -2,10 +2,13 @@ import gi
 gi.require_version('Gtk', '4.0')
 gi.require_version('Graphene', '1.0')
 from gi.repository import Gtk, Adw, GLib, Gdk, GObject, Gio, Graphene
+import os
 import threading
 import bisect
 
 from inlinea.document.loading import load_document
+from inlinea.document.engine import invalidate_document
+from inlinea.document import working_copy
 from inlinea.ui.page_view import PDFPageView
 from inlinea.document.store import AnnotationStore
 
@@ -131,6 +134,9 @@ class PDFView(Gtk.ScrolledWindow):
     def __init__(self, file):
         super().__init__()
         self.file = file
+        # File that pages are read from (display, thumbnails, save, export).
+        # self.file stays the user's document: title, session and save target.
+        self.render_path = file.get_path()
         self.document = None
         self.store = AnnotationStore()
         self.scale = 1.0
@@ -191,8 +197,22 @@ class PDFView(Gtk.ScrolledWindow):
         self._rebuild_count = 0
 
         self.current_page_index = 0
+        self.page_order = []
+        self.saved_page_count = 0
+        self._page_order_dirty = False
+        # Undo history for page changes, separate from annotation undo.
+        # Each entry is a (page_order, deleted_pages) snapshot.
+        self._order_undo = []
+        self._order_redo = []
+        # (page, page_order at deletion), kept until the file is saved
+        self.deleted_pages = []
+        self._work_dir = None  # created on the first page insert
+        # Saving rewrites all annotations, so pages can't be changed until
+        # the existing ones have been read.
+        self.annotations_loaded = False
 
         self.sidebar = None
+        self.page_tint = 'original'  # display only, never saved to the PDF
         self.is_dual_mode = False
         self.is_continuous = True
 
@@ -213,6 +233,23 @@ class PDFView(Gtk.ScrolledWindow):
 
         self.load_pdf()
 
+    # ========== STATE ==========
+
+    @property
+    def render_uri(self):
+        return Gio.File.new_for_path(self.render_path).get_uri()
+
+    def has_page_changes(self):
+        """True if the pages shown differ from the pages in the saved file.
+
+        Compared against the saved page count, so that a longer or shorter
+        page list counts as a change even when it is in ascending order.
+        """
+        return self.page_order != list(range(self.saved_page_count))
+
+    def has_unsaved_changes(self):
+        return self.store.is_dirty or self.has_page_changes()
+
     # ========== LOADING ==========
 
     def load_pdf(self):
@@ -221,7 +258,7 @@ class PDFView(Gtk.ScrolledWindow):
 
         try:
             file_path = self.file.get_path()
-            render_file = Gio.File.new_for_path(file_path)
+            render_file = Gio.File.new_for_path(self.render_path)
             self.document = load_document(render_file)
 
 
@@ -239,7 +276,9 @@ class PDFView(Gtk.ScrolledWindow):
             for i in range(self._n_pages):
                 self.page_slots.append(PageSlot(i, self._default_w, self._default_h))
 
-
+            self.page_order = list(range(self._n_pages))
+            self.saved_page_count = self._n_pages
+            self._page_order_dirty = False
 
             self._recompute_page_offsets()
             self._setup_page_box()
@@ -273,7 +312,7 @@ class PDFView(Gtk.ScrolledWindow):
         for slot in self.page_slots:
             container = LazyPageContainer(
                 self.document, slot.page_number, self.store, self.scale,
-                slot.base_w, slot.base_h, self.file.get_uri()
+                slot.base_w, slot.base_h, self.render_uri
             )
             self._active_containers[slot.page_number] = container
 
@@ -282,8 +321,8 @@ class PDFView(Gtk.ScrolledWindow):
         # Eagerly load first few pages
         initial_count = min(6, len(self.page_slots))
         tool_name = getattr(self, 'tool_name', None)
-        for i in range(initial_count):
-            c = self._active_containers[i]
+        for slot in self.page_slots[:initial_count]:
+            c = self._active_containers[slot.page_number]
             c.is_loading = True
             c._do_load(tool_name)
 
@@ -313,20 +352,20 @@ class PDFView(Gtk.ScrolledWindow):
             self.page_box.remove(child)
             child = nc
 
-        # Rebuild layout
+        # Rebuild layout in page_slots order (may differ from physical page order after reorder)
         if self.is_dual_mode:
             i = 0
             while i < len(self.page_slots):
                 row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=20)
                 row.set_halign(Gtk.Align.CENTER)
-                row.append(self._active_containers[i])
+                row.append(self._active_containers[self.page_slots[i].page_number])
                 if i + 1 < len(self.page_slots):
-                    row.append(self._active_containers[i + 1])
+                    row.append(self._active_containers[self.page_slots[i + 1].page_number])
                 self.page_box.append(row)
                 i += 2
         else:
-            for idx in sorted(self._active_containers.keys()):
-                self.page_box.append(self._active_containers[idx])
+            for slot in self.page_slots:
+                self.page_box.append(self._active_containers[slot.page_number])
 
     def _recompute_page_offsets(self):
         spacing = 10
@@ -374,16 +413,15 @@ class PDFView(Gtk.ScrolledWindow):
         load_buffer = 2  # Extra pages to keep loaded beyond visible range
         unload_beyond = 10  # Unload pages this far from visible range
 
-        for idx, container in self._active_containers.items():
-            in_range = start_idx <= idx < end_idx
-            in_buffer = (start_idx - load_buffer) <= idx < (end_idx + load_buffer)
-            far_away = idx < (start_idx - unload_beyond) or idx >= (end_idx + unload_beyond)
+        for visual_idx, slot in enumerate(self.page_slots):
+            container = self._active_containers[slot.page_number]
+            in_range = start_idx <= visual_idx < end_idx
+            in_buffer = (start_idx - load_buffer) <= visual_idx < (end_idx + load_buffer)
+            far_away = visual_idx < (start_idx - unload_beyond) or visual_idx >= (end_idx + unload_beyond)
 
             if in_range or in_buffer:
-                # Update scale for visible/buffer pages
                 container.update_scale(self.scale)
             elif far_away and container.is_loaded:
-                # Unload distant pages to free memory
                 container.unload()
 
         self._visible_range = (start_idx, end_idx)
@@ -405,6 +443,7 @@ class PDFView(Gtk.ScrolledWindow):
             pass
 
     def _on_annotations_loaded(self):
+        self.annotations_loaded = True
         for container in self._active_containers.values():
             if container.is_loaded:
                 container.drawing_area.queue_draw()
@@ -451,6 +490,12 @@ class PDFView(Gtk.ScrolledWindow):
         for container in self._active_containers.values():
             container.activate_tool(tool_name)
 
+    def annotate_selection(self, type):
+        """Annotate any text still selected on a page."""
+        for container in self._active_containers.values():
+            if container.page_view:
+                container.page_view.annotate_selection(type)
+
     def handle_escape(self):
         self.set_tool(None)
         for container in self._active_containers.values():
@@ -465,6 +510,14 @@ class PDFView(Gtk.ScrolledWindow):
             container.set_text_mode(enabled)
         if enabled:
             self.page_box.grab_focus()
+
+    def set_page_tint(self, tint_id):
+        self.page_tint = tint_id
+        for container in self._active_containers.values():
+            if container.page_view:
+                container.page_view.drawing_area.queue_draw()
+        if self.sidebar:
+            self.sidebar.set_page_tint(tint_id)
 
     def reload_page(self, page_index: int):
         if page_index in self._active_containers:
@@ -626,9 +679,12 @@ class PDFView(Gtk.ScrolledWindow):
         tool_name = getattr(self, 'tool_name', None)
         start, end = self._visible_range
 
-        # Find the first unloaded container in visible range
+        # Find the first unloaded container in visible range (by visual position)
         for i in range(start, end):
-            container = self._active_containers.get(i)
+            if i >= len(self.page_slots):
+                break
+            page_num = self.page_slots[i].page_number
+            container = self._active_containers.get(page_num)
             if container and not container.is_loaded and not container.is_loading:
                 container.load_async(tool_name)
                 # Fast gap for initial batch, normal gap for scrolling
@@ -695,6 +751,257 @@ class PDFView(Gtk.ScrolledWindow):
 
         if enabled:
             GLib.timeout_add(100, self._fit_two_pages)
+
+    def reorder_pages(self, new_order, record=True):
+        """Apply a new page order (list of original page numbers by visual position)."""
+        self._set_page_state(new_order, self.deleted_pages, record)
+
+    def _set_page_state(self, new_order, deleted, record=True):
+        """Apply a page order and bin contents.
+
+        Returns the new undo entry, or None if nothing was recorded.
+        """
+        new_order, deleted = list(new_order), list(deleted)
+        if new_order == self.page_order and deleted == self.deleted_pages:
+            return None
+        entry = None
+        if record:
+            entry = (list(self.page_order), list(self.deleted_pages))
+            self._order_undo.append(entry)
+            self._order_redo.clear()
+        self.page_order = new_order
+        self.deleted_pages = deleted
+        self._clear_hidden_page_state()
+        self.page_slots = [
+            PageSlot(page_num, self._active_containers[page_num].base_w,
+                     self._active_containers[page_num].base_h)
+            for page_num in new_order
+        ]
+        self.current_page_index = max(
+            0, min(self.current_page_index, len(self.page_slots) - 1))
+        self._suppress_scroll = True
+        self._rebuild_page_box_layout()
+        self._recompute_page_offsets()
+        self._visible_range = (0, 0)
+        self._process_lazy_load()
+        self._suppress_scroll = False
+        self._page_order_dirty = self.has_page_changes()
+        if self.store.on_dirty_changed:
+            GLib.idle_add(self.store.on_dirty_changed, self.store.is_dirty)
+        self.emit('page-changed', self.current_page_index)
+        return entry
+
+    def _clear_hidden_page_state(self):
+        for page_num, container in self._active_containers.items():
+            page_view = container.page_view
+            if page_num in self.page_order or not page_view:
+                continue
+            page_view.hide_text_toolbar()
+            page_view.popover.popdown()
+            area = page_view.drawing_area
+            area.set_editing_mode(False)
+            area.selected_region = None
+            area.selected_annotation = None
+
+    def undo_page_order(self):
+        """Return True if there was a page change to undo."""
+        if not self._order_undo:
+            return False
+        self._order_redo.append((list(self.page_order), list(self.deleted_pages)))
+        self._apply_state(self._order_undo.pop())
+        return True
+
+    def redo_page_order(self):
+        """Return True if there was a page change to redo."""
+        if not self._order_redo:
+            return False
+        self._order_undo.append((list(self.page_order), list(self.deleted_pages)))
+        self._apply_state(self._order_redo.pop())
+        return True
+
+    def undo_if_latest(self, entry):
+        """For the undo toast, which must not revert a later change."""
+        if entry is not None and self._order_undo and self._order_undo[-1] is entry:
+            return self.undo_page_order()
+        return False
+
+    # ========== ADD / DELETE PAGES ==========
+
+    def can_edit_pages(self):
+        return bool(self.document and self.page_slots and self.annotations_loaded)
+
+    def page_size_for(self, position):
+        """New pages match the previous page, or the next one at the start."""
+        neighbour = self.page_order[max(0, position - 1)]
+        return self.document.get_page(neighbour).get_size()
+
+    def insert_pages(self, pages, position):
+        """Insert a PyMuPDF document's pages at a visual position.
+
+        Returns the undo entry.
+        """
+        if not self.can_edit_pages():
+            raise RuntimeError("The document is not ready for new pages")
+        if self._work_dir is None:
+            self._work_dir = working_copy.create_dir()
+        work_path = os.path.join(self._work_dir, "working.pdf")
+        added = working_copy.append_pages(self.render_path, work_path, pages)
+
+        self.render_path = work_path
+        uri = self.render_uri
+        invalidate_document(uri)
+        self.document = load_document(Gio.File.new_for_path(work_path))
+        if not self.document:
+            raise RuntimeError("Could not read the document with the new pages")
+
+        # Pages were appended, so existing indices and containers stay valid
+        for page_num in added:
+            width, height = self.document.get_page(page_num).get_size()
+            self._active_containers[page_num] = LazyPageContainer(
+                self.document, page_num, self.store, self.scale,
+                width, height, uri)
+        if self.sidebar:
+            self.sidebar.set_source(self.document, uri)
+
+        position = max(0, min(position, len(self.page_order)))
+        new_order = self.page_order[:position] + list(added) + self.page_order[position:]
+        entry = self._set_page_state(new_order, self.deleted_pages)
+        self._sync_sidebar()
+        GLib.idle_add(self._show_inserted_page, position)
+        return entry
+
+    def _show_inserted_page(self, position):
+        self.scroll_to_page(position)
+        return False
+
+    def delete_page(self, page_num):
+        """Move a page to the bin.
+
+        Returns the undo entry, or None if the page can't be deleted.
+        """
+        if (not self.can_edit_pages() or len(self.page_order) <= 1
+                or page_num not in self.page_order):
+            return None
+        deleted = self.deleted_pages + [(page_num, tuple(self.page_order))]
+        entry = self._set_page_state(
+            [p for p in self.page_order if p != page_num], deleted)
+        self._sync_sidebar()
+        return entry
+
+    def restore_page(self, page_num):
+        """Restore a page after its closest former predecessor still shown."""
+        record = next((r for r in self.deleted_pages if r[0] == page_num), None)
+        if record is None:
+            return False
+        old_order = record[1]
+        position = 0
+        for earlier in reversed(old_order[:old_order.index(page_num)]):
+            if earlier in self.page_order:
+                position = self.page_order.index(earlier) + 1
+                break
+        new_order = list(self.page_order)
+        new_order.insert(position, page_num)
+        self._set_page_state(new_order, [r for r in self.deleted_pages if r is not record])
+        self._sync_sidebar()
+        return True
+
+    def request_insert_page(self, position):
+        window = self.get_root()
+        if hasattr(window, 'show_insert_dialog'):
+            window.show_insert_dialog(self, position)
+
+    def request_delete_page(self, page_num):
+        window = self.get_root()
+        if hasattr(window, 'delete_page'):
+            window.delete_page(self, page_num)
+
+    def discard_working_copy(self):
+        if self._work_dir:
+            working_copy.remove_dir(self._work_dir)
+            self._work_dir = None
+
+    def _sync_sidebar(self):
+        if self.sidebar:
+            self.sidebar.set_order(self.page_order)
+            self.sidebar.set_deleted([r[0] for r in self.deleted_pages])
+
+    def reset_page_order(self):
+        """Restore the original page order (undoable).
+
+        Pages that are not in the saved file are kept, each staying after the
+        page it currently follows.
+        """
+        originals = sorted(p for p in self.page_order if p < self.saved_page_count)
+        added_after = {}  # original page (None = start) -> added pages following it
+        anchor = None
+        for page_num in self.page_order:
+            if page_num < self.saved_page_count:
+                anchor = page_num
+            else:
+                added_after.setdefault(anchor, []).append(page_num)
+
+        new_order = list(added_after.get(None, []))
+        for page_num in originals:
+            new_order.append(page_num)
+            new_order.extend(added_after.get(page_num, []))
+
+        self.reorder_pages(new_order)
+        self._sync_sidebar()
+
+    def _apply_state(self, state):
+        order, deleted = state
+        self._set_page_state(order, deleted, record=False)
+        self._sync_sidebar()
+
+    def sync_after_reorder_save(self):
+        """Call after the reordered document was saved over its own file.
+
+        The file on disk now holds pages in self.page_order, so every internal
+        index (Poppler document, render cache, annotations, slots) must be
+        renumbered to match; otherwise the next save would reorder twice.
+        """
+        order = self.page_order
+        if not order or not self.has_page_changes():
+            self._page_order_dirty = False
+            return
+
+        new_index = {orig: i for i, orig in enumerate(order)}
+        # Annotations on pages left out of the saved file must go, or they
+        # would show up on whichever page now has that index.
+        self.store.annotations = [
+            a for a in self.store.annotations if a.page_index in new_index
+        ]
+        for ann in self.store.annotations:
+            ann.page_index = new_index[ann.page_index]
+        # Undo history references pre-save page indices; drop it.
+        self.store._undo_stack.clear()
+        self.store._redo_stack.clear()
+
+        self.render_path = self.file.get_path()
+        uri = self.render_uri
+        invalidate_document(uri)
+        self.document = load_document(Gio.File.new_for_path(self.render_path))
+
+        # page_slots is already in visual order; just renumber.
+        self.page_slots = [PageSlot(i, s.base_w, s.base_h) for i, s in enumerate(self.page_slots)]
+        self.page_order = list(range(len(self.page_slots)))
+        self.saved_page_count = len(self.page_slots)
+        self._page_order_dirty = False
+        self._order_undo.clear()
+        self._order_redo.clear()
+        self.deleted_pages = []
+        self.discard_working_copy()
+
+        self._suppress_scroll = True
+        self._setup_page_box()
+        self._recompute_page_offsets()
+        self._visible_range = (0, 0)
+        self._process_lazy_load()
+        self._suppress_scroll = False
+
+        if self.sidebar and self.document:
+            self.sidebar.load_document(self.document, uri)
+            self.sidebar.select_page(self.current_page_index)
 
     def set_continuous_scroll(self, enabled):
         if self.is_continuous == enabled:
