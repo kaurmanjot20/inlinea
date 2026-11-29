@@ -194,6 +194,9 @@ class PDFView(Gtk.ScrolledWindow):
         self.current_page_index = 0
         self.page_order = []
         self._page_order_dirty = False
+        # Page-move history, independent of the annotation undo stack.
+        self._order_undo = []
+        self._order_redo = []
 
         self.sidebar = None
         self.is_dual_mode = False
@@ -702,10 +705,13 @@ class PDFView(Gtk.ScrolledWindow):
         if enabled:
             GLib.timeout_add(100, self._fit_two_pages)
 
-    def reorder_pages(self, new_order):
+    def reorder_pages(self, new_order, record=True):
         """Apply a new page order (list of original page numbers by visual position)."""
         if new_order == self.page_order:
             return
+        if record:
+            self._order_undo.append(list(self.page_order))
+            self._order_redo.clear()
         self.page_order = list(new_order)
         self.page_slots = [
             PageSlot(page_num, self._active_containers[page_num].base_w,
@@ -718,9 +724,36 @@ class PDFView(Gtk.ScrolledWindow):
         self._visible_range = (0, 0)
         self._process_lazy_load()
         self._suppress_scroll = False
-        self._page_order_dirty = True
+        self._page_order_dirty = self.page_order != list(range(len(self.page_order)))
         if self.store.on_dirty_changed:
-            GLib.idle_add(self.store.on_dirty_changed, True)
+            GLib.idle_add(self.store.on_dirty_changed, self.store.is_dirty)
+
+    def undo_page_order(self):
+        """Undo the last page move. Returns True if something changed."""
+        if not self._order_undo:
+            return False
+        self._order_redo.append(list(self.page_order))
+        self._apply_order(self._order_undo.pop())
+        return True
+
+    def redo_page_order(self):
+        """Redo the last undone page move. Returns True if something changed."""
+        if not self._order_redo:
+            return False
+        self._order_undo.append(list(self.page_order))
+        self._apply_order(self._order_redo.pop())
+        return True
+
+    def reset_page_order(self):
+        """Restore the original page order (undoable)."""
+        self.reorder_pages(list(range(len(self.page_order))))
+        if self.sidebar:
+            self.sidebar.set_order(self.page_order)
+
+    def _apply_order(self, order):
+        self.reorder_pages(order, record=False)
+        if self.sidebar:
+            self.sidebar.set_order(order)
 
     def sync_after_reorder_save(self):
         """Call after the reordered document was saved over its own file.
@@ -750,6 +783,8 @@ class PDFView(Gtk.ScrolledWindow):
         self.page_slots = [PageSlot(i, s.base_w, s.base_h) for i, s in enumerate(self.page_slots)]
         self.page_order = list(range(len(self.page_slots)))
         self._page_order_dirty = False
+        self._order_undo.clear()
+        self._order_redo.clear()
 
         self._suppress_scroll = True
         self._setup_page_box()

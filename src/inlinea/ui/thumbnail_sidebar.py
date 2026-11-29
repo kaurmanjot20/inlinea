@@ -24,6 +24,9 @@ class ThumbnailSidebar(Gtk.Box):
     __gsignals__ = {
         'page-selected': (GObject.SignalFlags.RUN_FIRST, None, (int,)),
         'pages-reordered': (GObject.SignalFlags.RUN_FIRST, None, (GObject.TYPE_PYOBJECT,)),
+        'reset-order-requested': (GObject.SignalFlags.RUN_FIRST, None, ()),
+        'undo-move-requested': (GObject.SignalFlags.RUN_FIRST, None, ()),
+        'redo-move-requested': (GObject.SignalFlags.RUN_FIRST, None, ()),
     }
 
     def __init__(self):
@@ -36,6 +39,28 @@ class ThumbnailSidebar(Gtk.Box):
         self.scrolled.set_vexpand(True)
         self.scrolled.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         self.append(self.scrolled)
+
+        undo_btn = Gtk.Button(icon_name="edit-undo-symbolic")
+        undo_btn.set_tooltip_text("Undo page move")
+        undo_btn.connect('clicked', lambda _b: self.emit('undo-move-requested'))
+        redo_btn = Gtk.Button(icon_name="edit-redo-symbolic")
+        redo_btn.set_tooltip_text("Redo page move")
+        redo_btn.connect('clicked', lambda _b: self.emit('redo-move-requested'))
+        reset_btn = Gtk.Button(label="Reset order")
+        reset_btn.set_tooltip_text("Restore the original page order")
+        reset_btn.set_hexpand(True)
+        reset_btn.connect('clicked', lambda _b: self.emit('reset-order-requested'))
+
+        # Shown only while reorder mode is on.
+        self.reorder_bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+        self.reorder_bar.set_margin_top(4)
+        self.reorder_bar.set_margin_bottom(4)
+        self.reorder_bar.set_margin_start(6)
+        self.reorder_bar.set_margin_end(6)
+        for b in (undo_btn, redo_btn, reset_btn):
+            b.add_css_class('flat')
+            self.reorder_bar.append(b)
+        self.append(self.reorder_bar)
 
         self.store = Gio.ListStore(item_type=ThumbnailObject)
         self.selection_model = Gtk.SingleSelection(model=self.store)
@@ -80,8 +105,39 @@ class ThumbnailSidebar(Gtk.Box):
         drop_tgt.connect('motion', self._on_drag_motion)
         drop_tgt.connect('leave', self._on_drag_leave)
         self.grid_view.add_controller(drop_tgt)
+        self._drop_tgt = drop_tgt
+
+        # Reordering is opt-in: the window turns it on via the toolbar toggle.
+        self.set_reorder_enabled(False)
 
         self._current_scale = 0.2
+
+    def set_reorder_enabled(self, enabled):
+        """Enable or disable drag-and-drop page reordering."""
+        self._reorder_enabled = enabled
+        self.reorder_bar.set_visible(enabled)
+        self._drag_src.set_propagation_phase(
+            Gtk.PropagationPhase.BUBBLE if enabled else Gtk.PropagationPhase.NONE)
+        self._drop_tgt.set_propagation_phase(
+            Gtk.PropagationPhase.BUBBLE if enabled else Gtk.PropagationPhase.NONE)
+        if enabled:
+            self.add_css_class('reorder-mode')
+            self.grid_view.set_cursor_from_name('grab')
+        else:
+            self.grid_view.set_cursor(None)
+            self.remove_css_class('reorder-mode')
+            if self._drag_source_box:
+                self._drag_source_box.remove_css_class('thumbnail-dragging')
+                self._drag_source_box = None
+            self._clear_insert_indicator()
+
+    def set_order(self, order):
+        """Re-sort the thumbnails to `order` (original page numbers) without emitting signals."""
+        by_page = {self.store.get_item(i).page_number: self.store.get_item(i)
+                   for i in range(self.store.get_n_items())}
+        if set(by_page) != set(order):
+            return
+        self.store.splice(0, self.store.get_n_items(), [by_page[n] for n in order])
 
     def set_dual_mode(self, enabled):
         cols = 2 if enabled else 1
