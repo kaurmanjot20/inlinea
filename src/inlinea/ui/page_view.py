@@ -22,6 +22,7 @@ class PDFPageView(Gtk.Overlay):
         self.scale = 1.0
         self.text_mode = False 
         self.current_tool = None 
+        self._pressed_link = None  # opened on release, unless dragged
         
         self.drawing_area = PDFDrawingArea(page, self.scale, store, self.uri, self.page_number)
         self.set_child(self.drawing_area)
@@ -198,6 +199,15 @@ class PDFPageView(Gtk.Overlay):
         else:
             gesture.set_state(Gtk.EventSequenceState.DENIED)
 
+    def _open_link(self, uri):
+        from inlinea.utils.links import is_safe_url
+        if not is_safe_url(uri):
+            return
+        try:
+            Gtk.UriLauncher.new(uri).launch(self.get_root(), None, None)
+        except Exception as e:
+            print(f"Could not open {uri}: {e}")
+
     def handle_click_logic(self, x, y):
         if hasattr(self.drawing_area, 'pdf_links') and self.drawing_area.pdf_links:
             pdf_x = x / self.scale
@@ -205,19 +215,10 @@ class PDFPageView(Gtk.Overlay):
             for link in self.drawing_area.pdf_links:
                 for r in link['rects']:
                     if r[0] <= pdf_x <= r[0] + r[2] and r[1] <= pdf_y <= r[1] + r[3]:
-                        uri = link['uri']
-                        from inlinea.utils.links import is_safe_url
-                        if is_safe_url(uri):
-                            try:
-                                import gi
-                                gi.require_version('Gtk', '4.0')
-                                from gi.repository import Gtk
-                                launcher = Gtk.UriLauncher.new(uri)
-                                parent = self.get_root() if hasattr(self, 'get_root') else None
-                                launcher.launch(parent, None, None)
-                            except Exception as e:
-                                pass
-                        return
+                        # With a tool chosen, the press belongs to the tool
+                        if self.current_tool in (None, 'select'):
+                            self._pressed_link = link['uri']
+                            return
 
         if self.current_tool == 'text':
             self.create_text_annotation_at_click(x, y)
@@ -271,6 +272,7 @@ class PDFPageView(Gtk.Overlay):
         if pv:
             pv.clear_all_selections(except_page_index=self.page_number)
 
+        self._pressed_link = None
         self.handle_click_logic(x, y)
         
         if n_press == 2:
@@ -344,6 +346,11 @@ class PDFPageView(Gtk.Overlay):
         self.drawing_area.queue_draw()
 
     def on_drag_end(self, gesture, offset_x, offset_y):
+         # Also fires for a plain click, which is when a link should open
+         link, self._pressed_link = self._pressed_link, None
+         if link and offset_x ** 2 + offset_y ** 2 < 5 ** 2:
+             self._open_link(link)
+             return
          if not self.drawing_area.selection_start:
             return
          self.on_drag_update(gesture, offset_x, offset_y)
