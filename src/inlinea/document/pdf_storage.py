@@ -174,17 +174,16 @@ def save_annotations_to_pdf(
         page = doc[orig_idx]
         r, g, b, a = ann.color
 
-        try:
-            if ann.type == "highlight":
-                _add_markup_annot(page, ann, fitz.PDF_ANNOT_HIGHLIGHT, (r, g, b))
-            elif ann.type == "underline":
-                _add_markup_annot(page, ann, fitz.PDF_ANNOT_UNDERLINE, (r, g, b))
-            elif ann.type == "text":
-                _add_freetext_annot(page, ann, (r, g, b))
-            elif ann.type == "square":
-                _add_square_annot(page, ann, (r, g, b))
-        except Exception:
-            pass
+        # An error here aborts the save: writing the file without this
+        # annotation would lose it while reporting success.
+        if ann.type == "highlight":
+            _add_markup_annot(page, ann, fitz.PDF_ANNOT_HIGHLIGHT, (r, g, b))
+        elif ann.type == "underline":
+            _add_markup_annot(page, ann, fitz.PDF_ANNOT_UNDERLINE, (r, g, b))
+        elif ann.type == "text":
+            _add_freetext_annot(page, ann, (r, g, b))
+        elif ann.type == "square":
+            _add_square_annot(page, ann, (r, g, b))
 
     # Phase 3: Apply the page order if it differs from the file's.
     # fitz.select() moves pages (and their content) to new positions and drops
