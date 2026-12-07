@@ -1,3 +1,5 @@
+import os
+
 import gi
 gi.require_version('Gtk', '4.0')
 gi.require_version('Adw', '1')
@@ -552,7 +554,7 @@ class InlineaWindow(Adw.ApplicationWindow):
 
     def _make_dirty_callback(self, page, view):
         def on_dirty_changed(is_dirty):
-            self.update_tab_status(page, is_dirty or getattr(view, '_page_order_dirty', False))
+            self.update_tab_status(page, is_dirty or view.has_page_changes())
         return on_dirty_changed
 
     def open_pdf_tab(self, file):
@@ -764,20 +766,20 @@ class InlineaWindow(Adw.ApplicationWindow):
         view = selected_page.get_child()
         if not hasattr(view, 'store') or not hasattr(view, 'file'): return
 
-        self._confirm_page_removal(view, lambda: self._save_in_place(view))
+        self._confirm_page_removal(view, lambda: self._try_save(view))
 
-    def _save_in_place(self, view):
-        page_order = getattr(view, 'page_order', None) or None
+    def _try_save(self, view, path=None):
+        """Save and report the result. Returns False if the save failed."""
+        name = os.path.basename(path) if path else view.file.get_basename()
         try:
-            view._page_order_dirty = False
-            view.store.save_to_pdf(view.render_path, view.file.get_path(), page_order=page_order)
-            view.sync_after_reorder_save()
-            toast = Adw.Toast.new(f"Saved {view.file.get_basename()}")
-            self.toast_overlay.add_toast(toast)
-        except Exception:
-            view._page_order_dirty = view.has_page_changes()
-            toast = Adw.Toast.new("Save Failed")
-            self.toast_overlay.add_toast(toast)
+            view.save(path)
+        except Exception as e:
+            print(f"Save failed for {name}: {e}")
+            self.toast_overlay.add_toast(Adw.Toast.new("Save Failed"))
+            return False
+        verb = "Saved" if not path or view.is_own_file(path) else "Saved to"
+        self.toast_overlay.add_toast(Adw.Toast.new(f"{verb} {name}"))
+        return True
 
     def on_save_as(self, action, param):
         selected_page = self.tab_view.get_selected_page()
@@ -803,31 +805,13 @@ class InlineaWindow(Adw.ApplicationWindow):
         except Exception:
             pass
         
-        def save_to(file, path, is_overwrite):
-                page_order = getattr(view, 'page_order', None) or None
-                try:
-                    if is_overwrite:
-                        view._page_order_dirty = False
-                    view.store.save_to_pdf(view.render_path, path, page_order=page_order,
-                                           mark_saved=is_overwrite)
-                    if is_overwrite:
-                        view.sync_after_reorder_save()
-                    toast = Adw.Toast.new(f"Saved to {file.get_basename()}")
-                    self.toast_overlay.add_toast(toast)
-                except Exception:
-                    if is_overwrite:
-                        view._page_order_dirty = view.has_page_changes()
-                    toast = Adw.Toast.new("Save Failed")
-                    self.toast_overlay.add_toast(toast)
-
         def on_response(d, response):
             if response == Gtk.ResponseType.ACCEPT:
-                file = d.get_file()
-                path = file.get_path()
-                if path == view.file.get_path():
-                    self._confirm_page_removal(view, lambda: save_to(file, path, True))
+                path = d.get_file().get_path()
+                if view.is_own_file(path):
+                    self._confirm_page_removal(view, lambda: self._try_save(view, path))
                 else:
-                    save_to(file, path, False)
+                    self._try_save(view, path)
             d.destroy()
 
         dialog.connect("response", on_response)
@@ -1260,8 +1244,6 @@ class InlineaWindow(Adw.ApplicationWindow):
                 always starts closed, so any saved 'sidebar_visible' is ignored.
             toast_overlay: Optional Adw.ToastOverlay to show missing-file toasts.
         """
-        import os
-
         # View modes are window-wide; take them from the tab that was active.
         tabs = window_data.get("tabs", [])
         idx = window_data.get("active_tab_index", 0)
@@ -1423,14 +1405,11 @@ class InlineaWindow(Adw.ApplicationWindow):
                 failed_pages = []
                 for page in dirty_pages:
                     view = page.get_child()
-                    if hasattr(view, 'store') and hasattr(view, 'file'):
+                    if isinstance(view, PDFView):
                         try:
-                            po = getattr(view, 'page_order', None) or None
-                            view._page_order_dirty = False
-                            view.store.save_to_pdf(view.render_path, view.file.get_path(), page_order=po)
-                            view.sync_after_reorder_save()
-                        except Exception:
-                            view._page_order_dirty = view.has_page_changes()
+                            view.save()
+                        except Exception as e:
+                            print(f"Save failed for {view.file.get_basename()}: {e}")
                             failed_pages.append(page)
 
                 if failed_pages:

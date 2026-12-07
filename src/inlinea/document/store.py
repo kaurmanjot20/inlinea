@@ -88,14 +88,17 @@ class AnnotationStore:
             from gi.repository import GLib
             GLib.idle_add(self.on_dirty_changed, value)
 
+    def clear_history(self):
+        self._undo_stack.clear()
+        self._redo_stack.clear()
+
     # ========== PDF I/O ==========
 
     def load_from_pdf(self, file_path: str):
         from inlinea.document.pdf_storage import load_annotations_from_pdf
 
         self.annotations = load_annotations_from_pdf(file_path)
-        self._undo_stack.clear()
-        self._redo_stack.clear()
+        self.clear_history()
         self.is_dirty = False
 
     def save_to_pdf(self, source_path: str, output_path: str, page_order=None,

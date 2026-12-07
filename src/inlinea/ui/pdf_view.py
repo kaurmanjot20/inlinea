@@ -198,7 +198,6 @@ class PDFView(Gtk.ScrolledWindow):
         self.current_page_index = 0
         self.page_order = []
         self.saved_page_count = 0
-        self._page_order_dirty = False
         # Undo history for page changes, separate from annotation undo.
         # Each entry is a (page_order, deleted_pages) snapshot.
         self._order_undo = []
@@ -284,7 +283,6 @@ class PDFView(Gtk.ScrolledWindow):
 
             self.page_order = list(range(self._n_pages))
             self.saved_page_count = self._n_pages
-            self._page_order_dirty = False
 
             self._recompute_page_offsets()
             self._setup_page_box()
@@ -797,7 +795,6 @@ class PDFView(Gtk.ScrolledWindow):
         self._visible_range = (0, 0)
         self._process_lazy_load()
         self._suppress_scroll = False
-        self._page_order_dirty = self.has_page_changes()
         if self.store.on_dirty_changed:
             GLib.idle_add(self.store.on_dirty_changed, self.store.is_dirty)
         self.emit('page-changed', self.current_page_index)
@@ -965,7 +962,26 @@ class PDFView(Gtk.ScrolledWindow):
         self._set_page_state(order, deleted, record=False)
         self._sync_sidebar()
 
-    def sync_after_reorder_save(self):
+    # ========== SAVING ==========
+
+    def is_own_file(self, path):
+        return os.path.realpath(path) == os.path.realpath(self.file.get_path())
+
+    def save(self, target=None):
+        """Write the document to `target`, or over its own file.
+
+        Only saving over its own file marks the document as saved. Raises on
+        failure, leaving the unsaved changes in place.
+        """
+        target = target or self.file.get_path()
+        in_place = self.is_own_file(target)
+        self.store.save_to_pdf(self.render_path, target,
+                               page_order=self.page_order or None,
+                               mark_saved=in_place)
+        if in_place:
+            self._sync_after_save()
+
+    def _sync_after_save(self):
         """Call after the reordered document was saved over its own file.
 
         The file on disk now holds pages in self.page_order, so every internal
@@ -974,7 +990,6 @@ class PDFView(Gtk.ScrolledWindow):
         """
         order = self.page_order
         if not order or not self.has_page_changes():
-            self._page_order_dirty = False
             return
 
         new_index = {orig: i for i, orig in enumerate(order)}
@@ -986,8 +1001,7 @@ class PDFView(Gtk.ScrolledWindow):
         for ann in self.store.annotations:
             ann.page_index = new_index[ann.page_index]
         # Undo history references pre-save page indices; drop it.
-        self.store._undo_stack.clear()
-        self.store._redo_stack.clear()
+        self.store.clear_history()
 
         self.render_path = self.file.get_path()
         uri = self.render_uri
@@ -998,7 +1012,6 @@ class PDFView(Gtk.ScrolledWindow):
         self.page_slots = [PageSlot(i, s.base_w, s.base_h) for i, s in enumerate(self.page_slots)]
         self.page_order = list(range(len(self.page_slots)))
         self.saved_page_count = len(self.page_slots)
-        self._page_order_dirty = False
         self._order_undo.clear()
         self._order_redo.clear()
         self.deleted_pages = []
