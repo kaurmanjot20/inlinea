@@ -1002,6 +1002,9 @@ class PDFView(Gtk.ScrolledWindow):
         reason = self.save_blocker()
         if reason:
             raise SaveBlocked(reason)
+        for container in self._active_containers.values():
+            if container.page_view:
+                container.page_view.drawing_area.finish_empty_note()
         target = target or self.file.get_path()
         in_place = self.is_own_file(target)
         self.store.save_to_pdf(self.render_path, target,

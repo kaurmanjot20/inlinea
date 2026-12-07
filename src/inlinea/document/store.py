@@ -78,6 +78,7 @@ class AnnotationStore:
         self.annotations: List[Annotation] = []
         # Annotations that are in the file, by id, including ones since removed
         self._in_file = {}
+        self._dirty_before_add = {}
         self._is_dirty: bool = False
         self.on_dirty_changed = None  # Callback function(is_dirty: bool)
 
@@ -143,6 +144,7 @@ class AnnotationStore:
     # ========== CRUD ==========
 
     def add(self, annotation: Annotation):
+        self._dirty_before_add[annotation.id] = self.is_dirty
         self.annotations.append(annotation)
         self.is_dirty = True
         self._undo_stack.append(('add', annotation))
@@ -176,10 +178,45 @@ class AnnotationStore:
         self._redo_stack.clear()
         self.is_dirty = True
 
-    def record_text_change(self, annotation_id: str, old_content: str):
-        self._undo_stack.append(('text', annotation_id, old_content))
+    def record_text_change(self, annotation_id: str, old_content: str) -> tuple:
+        entry = ('text', annotation_id, old_content)
+        self._undo_stack.append(entry)
         self._redo_stack.clear()
         self.is_dirty = True
+        return entry
+
+    def extend_change(self, entry: tuple) -> bool:
+        """Fold a further edit into `entry`, if it is still the latest one."""
+        if not self._undo_stack or self._undo_stack[-1] is not entry:
+            return False
+        self._redo_stack.clear()
+        self.is_dirty = True
+        return True
+
+    def drop_empty_note(self, ann: Annotation):
+        """Remove a text note that was left without any text."""
+        if ann not in self.annotations:
+            return
+
+        def about_it(entry):
+            return (entry[1] is ann) or entry[1] == ann.id
+
+        history = self._undo_stack + self._redo_stack
+        never_typed = ann.original is None and not any(
+            e[0] == 'text' and about_it(e) for e in history)
+        if not never_typed:
+            self.remove(ann.id)  # it had text, so keep this undoable
+            return
+
+        # As if it had never been added
+        added = next((i for i, e in enumerate(self._undo_stack)
+                      if e[0] == 'add' and about_it(e)), None)
+        nothing_since = added is not None and all(map(about_it, self._undo_stack[added:]))
+        self.annotations = [a for a in self.annotations if a is not ann]
+        self._undo_stack = [e for e in self._undo_stack if not about_it(e)]
+        self._redo_stack = [e for e in self._redo_stack if not about_it(e)]
+        if nothing_since:
+            self.is_dirty = self._dirty_before_add.get(ann.id, True)
 
     def record_style_change(self, annotation_id: str, old_styles: dict):
         self._undo_stack.append(('style', annotation_id, old_styles))

@@ -485,6 +485,10 @@ class InlineaWindow(Adw.ApplicationWindow):
         if op in ('text', 'style'):
             fit_text_box(ann)
         view.reload_page(ann.page_index)
+        if op == 'text':
+            container = view._active_containers.get(ann.page_index)
+            if container and container.page_view:
+                container.page_view.drawing_area.text_restored(ann)
 
     def on_undo(self, action, param):
         selected = self.tab_view.get_selected_page()

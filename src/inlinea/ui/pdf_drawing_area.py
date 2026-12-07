@@ -1,5 +1,6 @@
 import cairo
 import sys
+import time
 import gi
 gi.require_version('Gtk', '4.0')
 gi.require_version('Pango', '1.0')
@@ -31,7 +32,9 @@ class PDFDrawingArea(Gtk.DrawingArea):
         self.selected_region = None # Poppler.Region
         self.temp_rect = None # (x, y, w, h) for area creation
         
-        self.selected_annotation = None # For Highlights/Underlines
+        self._editing_ann = None  # the note being typed into
+        self._typing = None  # the undo step further keys can join
+        self._selected_annotation = None
         
         # Handle Resize State
         self._resizing_handle = None # 'start', 'end', 'move', 'nw', 'ne', 'sw', 'se'
@@ -69,6 +72,17 @@ class PDFDrawingArea(Gtk.DrawingArea):
         
         self.queue_draw()
         
+    @property
+    def selected_annotation(self):
+        return self._selected_annotation
+
+    @selected_annotation.setter
+    def selected_annotation(self, ann):
+        self._selected_annotation = ann
+        # Selecting something else ends typing, however it was done
+        if self._editing_ann is not None and ann is not self._editing_ann:
+            self.set_editing_mode(False)
+
     def update_scale(self, scale):
         if self.context.scale != scale:
             if self._render_token:
@@ -718,8 +732,10 @@ class PDFDrawingArea(Gtk.DrawingArea):
             
         self.editing_mode = enabled
         self.text_selection_anchor = None
+        self._typing = None
         if enabled:
             if self.selected_annotation and self.selected_annotation.type == 'text':
+                self._editing_ann = self.selected_annotation
                 self.cursor_position = len(self.selected_annotation.content)
             self.caret_visible = True
             from gi.repository import GLib
@@ -736,7 +752,31 @@ class PDFDrawingArea(Gtk.DrawingArea):
                 self._caret_timer = 0
             self.caret_visible = False
             self.im_context.focus_out()
+            ann, self._editing_ann = self._editing_ann, None
+            if ann is not None and not ann.content.strip():
+                self.drop_empty_note(ann)
             self.queue_draw()
+
+    def drop_empty_note(self, ann):
+        self.store.drop_empty_note(ann)
+        if self.selected_annotation is ann:
+            self.selected_annotation = None
+        hide = getattr(self.get_parent(), 'hide_text_toolbar', None)
+        if hide:
+            hide()
+
+    def text_restored(self, ann):
+        """Put the cursor at the end after undo or redo changed the text."""
+        if ann is self._editing_ann:
+            self.cursor_position = len(ann.content)
+            self.text_selection_anchor = None
+            self._typing = None
+
+    def finish_empty_note(self):
+        """Drop the note being typed into if it has no text, e.g. before a save."""
+        ann = self._editing_ann
+        if ann is not None and not ann.content.strip():
+            self.set_editing_mode(False)
             
     def _toggle_caret(self):
         self.caret_visible = not self.caret_visible
@@ -752,21 +792,45 @@ class PDFDrawingArea(Gtk.DrawingArea):
 
     def on_im_commit(self, im_context, text):
         if not self.editing_mode or not self.selected_annotation: return
+        if self.selected_annotation.type != 'text': return
+        self._insert(text)
+
+    def _has_selection(self):
+        return (self.text_selection_anchor is not None
+                and self.text_selection_anchor != self.cursor_position)
+
+    def _replace(self, start, end, text, kind):
+        """Replace content[start:end], recording it for undo.
+
+        Typing or erasing that carries on from the last edit joins its undo
+        step, which ends at a new word, a pause or a cursor move.
+        """
         ann = self.selected_annotation
-        if ann.type != 'text': return
-        
-        self._delete_selection()
-        
-        # Record undo
-        self.store.record_text_change(ann.id, ann.content)
-        
-        # Insert text
-        left = ann.content[:self.cursor_position]
-        right = ann.content[self.cursor_position:]
-        ann.content = left + text + right
-        self.cursor_position += len(text)
-        self._refit(ann)
+        now = time.monotonic()
+        run = self._typing
+        new_word = (kind == 'type' and not text.isspace()
+                    and ann.content[:start][-1:].isspace())
+        position = end if kind == 'erase_back' else start
+        joins = (run is not None and kind != 'paste' and not new_word
+                 and run[0] == (ann.id, kind, position)
+                 and now - run[1] < 1.0
+                 and self.store.extend_change(run[2]))
+        entry = run[2] if joins else self.store.record_text_change(ann.id, ann.content)
+
+        ann.content = ann.content[:start] + text + ann.content[end:]
+        self.cursor_position = start + len(text)
+        self.text_selection_anchor = None
+        self._typing = ((ann.id, kind, self.cursor_position), now, entry)
+        self._refit(ann, "grow" if kind in ('type', 'paste') and "\n" not in text else "shrink")
         self.queue_draw()
+
+    def _insert(self, text, kind='type'):
+        """Put text at the cursor, over any selection."""
+        start = end = self.cursor_position
+        if self._has_selection():
+            start, end = sorted((self.cursor_position, self.text_selection_anchor))
+            self._typing = None
+        self._replace(start, end, text, kind)
 
     def _refit(self, ann, width="grow"):
         """Resize a note's box after its text changed."""
@@ -795,6 +859,7 @@ class PDFDrawingArea(Gtk.DrawingArea):
             if trailing:
                 char_index += 1
             self.cursor_position = max(0, min(len(ann.content), char_index))
+            self._typing = None
             if not keep_selection:
                 self.text_selection_anchor = None
             self._reset_caret()
@@ -803,16 +868,11 @@ class PDFDrawingArea(Gtk.DrawingArea):
             pass
 
     def _delete_selection(self):
-        if self.text_selection_anchor is None or self.text_selection_anchor == self.cursor_position:
+        if not self._has_selection():
             return False
-        ann = self.selected_annotation
-        start = min(self.cursor_position, self.text_selection_anchor)
-        end = max(self.cursor_position, self.text_selection_anchor)
-        self.store.record_text_change(ann.id, ann.content)
-        ann.content = ann.content[:start] + ann.content[end:]
-        self.cursor_position = start
-        self.text_selection_anchor = None
-        self._refit(ann, "shrink")
+        start, end = sorted((self.cursor_position, self.text_selection_anchor))
+        self._typing = None
+        self._replace(start, end, "", 'erase')
         return True
 
     def on_key_pressed(self, controller, keyval, keycode, state):
@@ -845,6 +905,7 @@ class PDFDrawingArea(Gtk.DrawingArea):
 
         # Keep or clear selection anchor for movement keys
         if keyval in (Gdk.KEY_Left, Gdk.KEY_Right, Gdk.KEY_Up, Gdk.KEY_Down):
+            self._typing = None
             if shift:
                 if self.text_selection_anchor is None:
                     self.text_selection_anchor = self.cursor_position
@@ -856,30 +917,13 @@ class PDFDrawingArea(Gtk.DrawingArea):
             return True
             
         if keyval == Gdk.KEY_BackSpace:
-            if self._delete_selection():
-                self.queue_draw()
-                return True
-            if self.cursor_position > 0:
-                self.store.record_text_change(ann.id, ann.content)
-                left = ann.content[:self.cursor_position - 1]
-                right = ann.content[self.cursor_position:]
-                ann.content = left + right
-                self.cursor_position -= 1
-                self._refit(ann, "shrink")
-                self.queue_draw()
+            if not self._delete_selection() and self.cursor_position > 0:
+                self._replace(self.cursor_position - 1, self.cursor_position, "", 'erase_back')
             return True
             
         if keyval == Gdk.KEY_Delete:
-            if self._delete_selection():
-                self.queue_draw()
-                return True
-            if self.cursor_position < len(ann.content):
-                self.store.record_text_change(ann.id, ann.content)
-                left = ann.content[:self.cursor_position]
-                right = ann.content[self.cursor_position + 1:]
-                ann.content = left + right
-                self._refit(ann, "shrink")
-                self.queue_draw()
+            if not self._delete_selection() and self.cursor_position < len(ann.content):
+                self._replace(self.cursor_position, self.cursor_position + 1, "", 'erase')
             return True
             
         if keyval in (Gdk.KEY_Up, Gdk.KEY_Down):
@@ -924,29 +968,14 @@ class PDFDrawingArea(Gtk.DrawingArea):
             return True
             
         if keyval == Gdk.KEY_Return or keyval == Gdk.KEY_KP_Enter:
-            self._delete_selection()
-            self.store.record_text_change(ann.id, ann.content)
-            left = ann.content[:self.cursor_position]
-            right = ann.content[self.cursor_position:]
-            ann.content = left + "\n" + right
-            self.cursor_position += 1
-            self._refit(ann, "shrink")
-            self.queue_draw()
+            self._insert("\n")
             return True
             
         # Fallback for printable characters if IMContext didn't consume it
         char = Gdk.keyval_to_unicode(keyval)
         if char >= 32 and char != 127:
             if not ctrl:
-                text = chr(char)
-                self._delete_selection()
-                self.store.record_text_change(ann.id, ann.content)
-                left = ann.content[:self.cursor_position]
-                right = ann.content[self.cursor_position:]
-                ann.content = left + text + right
-                self.cursor_position += 1
-                self._refit(ann)
-                self.queue_draw()
+                self._insert(chr(char))
                 return True
             
         return False
@@ -1081,14 +1110,7 @@ class PDFDrawingArea(Gtk.DrawingArea):
             if text and self.editing_mode and self.selected_annotation:
                 ann = self.selected_annotation
                 if ann.type == 'text':
-                    self._delete_selection()
-                    self.store.record_text_change(ann.id, ann.content)
-                    left = ann.content[:self.cursor_position]
-                    right = ann.content[self.cursor_position:]
-                    ann.content = left + text + right
-                    self.cursor_position += len(text)
-                    self._refit(ann)
+                    self._insert(text, 'paste')
                     self._reset_caret()
-                    self.queue_draw()
         except Exception:
             pass
