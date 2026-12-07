@@ -687,7 +687,7 @@ class InlineaWindow(Adw.ApplicationWindow):
         page.set_icon(None)
 
         pdf_view.store.on_dirty_changed = self._make_dirty_callback(page, pdf_view)
-        pdf_view.connect('document-loaded', self.on_pdf_document_loaded)
+        # document-loaded is connected by _on_page_attached, during append()
 
         self.tab_view.set_selected_page(page)
         SessionManager.get().schedule_save()
