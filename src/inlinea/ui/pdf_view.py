@@ -277,14 +277,10 @@ class PDFView(Gtk.ScrolledWindow):
 
             self._n_pages = self.document.get_n_pages()
 
-            if self._n_pages > 0:
-                first_page = self.document.get_page(0)
-                self._default_w, self._default_h = first_page.get_size()
-            else:
-                self._default_w, self._default_h = (600, 800)
-
+            # Real sizes for every page: scroll positions, page numbers and
+            # jumps are worked out from them before the pages are loaded
             for i in range(self._n_pages):
-                self.page_slots.append(PageSlot(i, self._default_w, self._default_h))
+                self.page_slots.append(PageSlot(i, *self.document.get_page(i).get_size()))
 
             self.page_order = list(range(self._n_pages))
             self.saved_page_count = self._n_pages
