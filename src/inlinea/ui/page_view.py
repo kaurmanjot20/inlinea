@@ -1,3 +1,5 @@
+import logging
+
 import cairo
 import gi
 gi.require_version('Gtk', '4.0')
@@ -10,6 +12,9 @@ from inlinea.document.text_render import fit_text_box
 
 from inlinea.ui.pdf_drawing_area import PDFDrawingArea
 from inlinea.ui.text_toolbar import TextFormattingToolbar
+
+log = logging.getLogger(__name__)
+
 
 class PDFPageView(Gtk.Overlay):
 
@@ -183,6 +188,7 @@ class PDFPageView(Gtk.Overlay):
         try:
             text = self.page.get_selected_text(Poppler.SelectionStyle.GLYPH, rect)
         except Exception:
+            log.warning("Could not copy the selected text", exc_info=True)
             return False
         if not text or not text.strip():
             return False
@@ -205,8 +211,8 @@ class PDFPageView(Gtk.Overlay):
             return
         try:
             Gtk.UriLauncher.new(uri).launch(self.get_root(), None, None)
-        except Exception as e:
-            print(f"Could not open {uri}: {e}")
+        except Exception:
+            log.warning("Could not open %s", uri, exc_info=True)
 
     def handle_click_logic(self, x, y):
         if hasattr(self.drawing_area, 'pdf_links') and self.drawing_area.pdf_links:

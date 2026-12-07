@@ -1,4 +1,5 @@
 
+import logging
 import os
 import fitz  # PyMuPDF
 from typing import List, Tuple
@@ -6,6 +7,8 @@ import json
 from inlinea.document.coordinates import quad_from_view, rect_from_view, to_view
 from inlinea.document.store import Annotation
 from inlinea.utils.files import atomic_write
+
+log = logging.getLogger(__name__)
 
 APP_CREATOR = "Inlinea"
 
@@ -105,7 +108,8 @@ def load_annotations_from_pdf(file_path: str) -> List[Annotation]:
                         if "color" in meta:
                             color = tuple(meta["color"])
                 except Exception:
-                    pass
+                    log.warning("Ignoring unreadable text styling on page %d",
+                                page_index + 1, exc_info=True)
 
             ann = Annotation.create(
                 type=annot_type,

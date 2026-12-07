@@ -9,10 +9,13 @@ don't hammer disk I/O.
 """
 
 import json
+import logging
 import os
 import time
 from gi.repository import GLib
 
+
+log = logging.getLogger(__name__)
 
 SESSION_DIR = os.path.join(
     os.environ.get("XDG_DATA_HOME", os.path.expanduser("~/.local/share")),
@@ -69,7 +72,8 @@ class SessionManager:
             if data.get("version") != SESSION_VERSION:
                 return None
             return data
-        except (json.JSONDecodeError, OSError, KeyError):
+        except (json.JSONDecodeError, OSError, KeyError) as e:
+            log.warning("Could not restore the session from %s: %s", SESSION_FILE, e)
             return None
 
     def clear_session(self):
@@ -77,8 +81,8 @@ class SessionManager:
         try:
             if os.path.exists(SESSION_FILE):
                 os.remove(SESSION_FILE)
-        except OSError:
-            pass
+        except OSError as e:
+            log.warning("Could not remove the session file: %s", e)
 
     def set_clean_exit(self, clean):
         """Update the clean_exit flag in the existing session file.
@@ -136,7 +140,8 @@ class SessionManager:
             with open(tmp_path, "w", encoding="utf-8") as f:
                 json.dump(data, f, indent=2)
             os.replace(tmp_path, SESSION_FILE)
-        except OSError:
+        except OSError as e:
+            log.warning("Could not save the session: %s", e)
             # Best-effort — don't crash the app over session persistence
             try:
                 os.remove(tmp_path)

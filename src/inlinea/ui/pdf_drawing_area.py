@@ -1,5 +1,5 @@
 import cairo
-import sys
+import logging
 import time
 import gi
 gi.require_version('Gtk', '4.0')
@@ -10,6 +10,9 @@ from gi.repository import Gtk, Gdk, Pango, PangoCairo
 from inlinea.document.engine import dispatch_render_job, RenderContext, RenderPriority
 from inlinea.ui.page_tint import paint_tint, photo_rects, tint_rgb
 from inlinea.document.text_render import draw_text, fit_text_box, measuring_layout, text_layout
+
+log = logging.getLogger(__name__)
+
 
 class PDFDrawingArea(Gtk.DrawingArea):
     def __init__(self, page, scale, store, uri: str, page_index: int):
@@ -463,8 +466,8 @@ class PDFDrawingArea(Gtk.DrawingArea):
                 self.selected_annotation.rects = new_rects
             else:
                 pass  # No selected text in region
-        except Exception as e:
-            pass  # Selection error
+        except Exception:
+            log.warning("Could not resize the annotation", exc_info=True)
         self.queue_draw()
 
     def handle_drag_end(self, offset_x, offset_y):
@@ -549,12 +552,7 @@ class PDFDrawingArea(Gtk.DrawingArea):
             return
             
         if self.store:
-            try:
-                page_idx = self.page.get_index()
-            except Exception:
-                page_idx = 0
-
-            annotations = self.store.get_for_page(page_idx)
+            annotations = self.store.get_for_page(self.page_index)
 
 
             highlight_anns = [a for a in annotations if a.type in ('highlight', 'square')]
@@ -865,7 +863,7 @@ class PDFDrawingArea(Gtk.DrawingArea):
             self._reset_caret()
             self.queue_draw()
         except Exception:
-            pass
+            log.warning("Text editing failed", exc_info=True)
 
     def _delete_selection(self):
         if not self._has_selection():
@@ -950,7 +948,7 @@ class PDFDrawingArea(Gtk.DrawingArea):
                 self.caret_visible = True
                 self.queue_draw()
             except Exception:
-                pass
+                log.warning("Text editing failed", exc_info=True)
             return True
 
         if keyval == Gdk.KEY_Left:
@@ -1113,4 +1111,4 @@ class PDFDrawingArea(Gtk.DrawingArea):
                     self._insert(text, 'paste')
                     self._reset_caret()
         except Exception:
-            pass
+            log.warning("Text editing failed", exc_info=True)

@@ -1,3 +1,4 @@
+import logging
 import os
 
 import gi
@@ -14,6 +15,9 @@ from inlinea.document.text_render import fit_text_box
 from inlinea.ui.page_tint import TINTS
 from inlinea.window_manager import WindowManager
 from inlinea.session_manager import SessionManager
+
+log = logging.getLogger(__name__)
+
 
 class InlineaWindow(Adw.ApplicationWindow):
     def __init__(self, *args, add_initial_tab=True, **kwargs):
@@ -723,8 +727,8 @@ class InlineaWindow(Adw.ApplicationWindow):
             pages = build(*view.page_size_for(position))
             count = len(pages)
             entry = view.insert_pages(pages, position)
-        except Exception as e:
-            print(f"Insert page failed: {e}")
+        except Exception:
+            log.exception("Insert page failed")
             self.toast_overlay.add_toast(Adw.Toast.new("Could not add the page"))
             return False
         message = "Page added" if count == 1 else f"{count} pages added"
@@ -785,8 +789,8 @@ class InlineaWindow(Adw.ApplicationWindow):
         except SaveBlocked as e:
             self.toast_overlay.add_toast(Adw.Toast.new(str(e)))
             return False
-        except Exception as e:
-            print(f"Save failed for {name}: {e}")
+        except Exception:
+            log.exception("Save failed for %s", name)
             self.toast_overlay.add_toast(Adw.Toast.new("Save Failed"))
             return False
         verb = "Saved" if not path or view.is_own_file(path) else "Saved to"
@@ -810,12 +814,8 @@ class InlineaWindow(Adw.ApplicationWindow):
         filter_pdf.add_mime_type("application/pdf")
         dialog.add_filter(filter_pdf)
         
-        try:
-            orig_name = view.file.get_basename()
-            suggested = orig_name.replace(".pdf", "") + "_annotated.pdf"
-            dialog.set_current_name(suggested)
-        except Exception:
-            pass
+        orig_name = view.file.get_basename()
+        dialog.set_current_name(orig_name.replace(".pdf", "") + "_annotated.pdf")
         
         def on_response(d, response):
             if response == Gtk.ResponseType.ACCEPT:
@@ -850,12 +850,8 @@ class InlineaWindow(Adw.ApplicationWindow):
         filter_pdf.add_mime_type("application/pdf")
         dialog.add_filter(filter_pdf)
         
-        try:
-            orig_name = view.file.get_basename()
-            suggested = orig_name.replace(".pdf", "") + "_flattened.pdf"
-            dialog.set_current_name(suggested)
-        except Exception:
-            pass
+        orig_name = view.file.get_basename()
+        dialog.set_current_name(orig_name.replace(".pdf", "") + "_flattened.pdf")
         
         page_order = getattr(view, 'page_order', None) or None
 
@@ -900,11 +896,8 @@ class InlineaWindow(Adw.ApplicationWindow):
             old_view, handler_ids = self.current_view_signals
             
             for hid in handler_ids:
-                try:
-                    if old_view.handler_is_connected(hid):
-                        old_view.disconnect(hid)
-                except Exception:
-                    pass
+                if old_view.handler_is_connected(hid):
+                    old_view.disconnect(hid)
             self.current_view_signals = None
 
         if not page:
@@ -1411,7 +1404,7 @@ class InlineaWindow(Adw.ApplicationWindow):
             if resp == "discard":
                 if close_app:
                     try: self.disconnect_by_func(self.on_close_request)
-                    except: pass
+                    except TypeError: pass  # already disconnected
                     wm = WindowManager.get()
                     # Save session BEFORE unregistering
                     if len(wm.windows) <= 1:
@@ -1430,8 +1423,8 @@ class InlineaWindow(Adw.ApplicationWindow):
                     if isinstance(view, PDFView):
                         try:
                             view.save()
-                        except Exception as e:
-                            print(f"Save failed for {view.file.get_basename()}: {e}")
+                        except Exception:
+                            log.exception("Save failed for %s", view.file.get_basename())
                             failed_pages.append(page)
 
                 if failed_pages:
@@ -1450,7 +1443,7 @@ class InlineaWindow(Adw.ApplicationWindow):
                         pass
                     else:
                         try: self.disconnect_by_func(self.on_close_request)
-                        except Exception: pass
+                        except TypeError: pass  # already disconnected
                         wm = WindowManager.get()
                         if len(wm.windows) <= 1:
                             SessionManager.get().save_now(clean_exit=True)

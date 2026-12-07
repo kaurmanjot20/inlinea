@@ -1,6 +1,7 @@
 import gi
 gi.require_version('Gtk', '4.0')
 from gi.repository import Gtk, Adw, GLib, Gdk, GObject, Gio
+import logging
 import os
 import threading
 import bisect
@@ -10,6 +11,9 @@ from inlinea.document.engine import invalidate_document
 from inlinea.document import working_copy
 from inlinea.ui.page_view import PDFPageView
 from inlinea.document.store import AnnotationStore
+
+
+log = logging.getLogger(__name__)
 
 
 class SaveBlocked(Exception):
@@ -298,6 +302,7 @@ class PDFView(Gtk.ScrolledWindow):
             self._start_annotation_load(file_path)
 
         except Exception as e:
+            log.exception("Failed to load %s", self.file.get_path())
             self.spinner.stop()
             self.spinner_box.set_visible(False)
             self.show_error(f"Failed to load PDF: {e}")
@@ -442,8 +447,8 @@ class PDFView(Gtk.ScrolledWindow):
         from inlinea.document.pdf_storage import load_annotations_from_pdf
         try:
             loaded = load_annotations_from_pdf(file_path)
-        except Exception as e:
-            print(f"Could not read annotations from {file_path}: {e}")
+        except Exception:
+            log.exception("Could not read annotations from %s", file_path)
             GLib.idle_add(self._on_annotations_failed)
             return
         GLib.idle_add(self._on_annotations_loaded, loaded)

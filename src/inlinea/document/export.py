@@ -1,4 +1,5 @@
 
+import logging
 import os
 
 import cairo
@@ -9,6 +10,8 @@ from gi.repository import Gio, Poppler
 from inlinea.document.annot_filter import hide_editable_annots
 from inlinea.document.text_render import draw_text
 from inlinea.utils.files import atomic_write
+
+log = logging.getLogger(__name__)
 
 def export_flattened_pdf(original_pdf_path, annotation_store, output_path, page_order=None):
     """Write a flattened copy. Returns False on failure.
@@ -34,8 +37,8 @@ def export_flattened_pdf(original_pdf_path, annotation_store, output_path, page_
             _write_pages(document, annotation_store, tmp_path, render_order)
         return True
 
-    except Exception as e:
-        print(f"Export failed: {e}")
+    except Exception:
+        log.exception("Export to %s failed", output_path)
         return False
 
 

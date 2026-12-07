@@ -4,12 +4,15 @@ The tint is painted over pages as they are drawn on screen. It is never
 written to the PDF, so saving and exporting are unaffected.
 """
 
+import logging
 import os
 from functools import lru_cache
 
 import cairo
 import fitz  # PyMuPDF
 from gi.repository import Gio
+
+log = logging.getLogger(__name__)
 
 # (id, menu label, colour). These colour the page itself, so they are fixed
 # rather than taken from the system theme.
@@ -78,8 +81,8 @@ def photo_rects(uri, page_index):
         path = Gio.File.new_for_uri(uri).get_path()
         stat = os.stat(path)
         return _photo_rects(path, stat.st_mtime_ns, stat.st_size, page_index)
-    except Exception as e:
-        print(f"Could not find images on page {page_index + 1}: {e}")
+    except Exception:
+        log.warning("Could not find images on page %d", page_index + 1, exc_info=True)
         return ()
 
 
