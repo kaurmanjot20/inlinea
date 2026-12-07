@@ -561,6 +561,8 @@ class PDFPageView(Gtk.Overlay):
         
         # Clear selection
         self.drawing_area.selected_region = None
+        # Typing goes to the selected annotation
+        self.drawing_area.selected_annotation = ann
         self.drawing_area.queue_draw()
         self.open_text_editor(ann)
 
