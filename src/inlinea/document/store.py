@@ -94,12 +94,9 @@ class AnnotationStore:
 
     # ========== PDF I/O ==========
 
-    def load_from_pdf(self, file_path: str):
-        from inlinea.document.pdf_storage import load_annotations_from_pdf
-
-        self.annotations = load_annotations_from_pdf(file_path)
-        self.clear_history()
-        self.is_dirty = False
+    def adopt_loaded(self, loaded: List[Annotation]):
+        """Add the file's annotations, keeping any made while it was read."""
+        self.annotations = list(loaded) + self.annotations
 
     def save_to_pdf(self, source_path: str, output_path: str, page_order=None,
                     mark_saved: bool = True):

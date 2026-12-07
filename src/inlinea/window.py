@@ -5,7 +5,7 @@ gi.require_version('Gtk', '4.0')
 gi.require_version('Adw', '1')
 from gi.repository import Gtk, Adw, Gio, GLib
 
-from inlinea.ui.pdf_view import PDFView
+from inlinea.ui.pdf_view import PDFView, SaveBlocked
 from inlinea.ui.empty_view import EmptyView
 from inlinea.ui.thumbnail_sidebar import ThumbnailSidebar
 from inlinea.ui.insert_dialog import show_insert_dialog, PasteTextDialog
@@ -773,6 +773,9 @@ class InlineaWindow(Adw.ApplicationWindow):
         name = os.path.basename(path) if path else view.file.get_basename()
         try:
             view.save(path)
+        except SaveBlocked as e:
+            self.toast_overlay.add_toast(Adw.Toast.new(str(e)))
+            return False
         except Exception as e:
             print(f"Save failed for {name}: {e}")
             self.toast_overlay.add_toast(Adw.Toast.new("Save Failed"))
@@ -823,6 +826,9 @@ class InlineaWindow(Adw.ApplicationWindow):
         page = selected_page
         view = page.get_child()
         if not hasattr(view, 'store'): return
+        if view.save_blocker():
+            self.toast_overlay.add_toast(Adw.Toast.new(view.save_blocker()))
+            return
         
         dialog = Gtk.FileChooserNative(
             title="Export Flattened PDF",

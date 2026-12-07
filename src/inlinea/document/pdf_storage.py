@@ -63,12 +63,11 @@ def _rect_to_xywh(rect: fitz.Rect) -> Tuple[float, float, float, float]:
 
 
 def load_annotations_from_pdf(file_path: str) -> List[Annotation]:
+    """Read the supported annotations. Raises if the file can't be read, so
+    that a failed read is never mistaken for a file without annotations.
+    """
     annotations = []
-
-    try:
-        doc = fitz.open(file_path)
-    except Exception as e:
-        return annotations
+    doc = fitz.open(file_path)
 
     for page_index in range(len(doc)):
         page = doc[page_index]

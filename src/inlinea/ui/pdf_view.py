@@ -12,6 +12,10 @@ from inlinea.ui.page_view import PDFPageView
 from inlinea.document.store import AnnotationStore
 
 
+class SaveBlocked(Exception):
+    """The document can't be written yet; the message says why."""
+
+
 class PageSlot:
     __slots__ = ['page_number', 'base_w', 'base_h']
 
@@ -208,6 +212,7 @@ class PDFView(Gtk.ScrolledWindow):
         # Saving rewrites all annotations, so pages can't be changed until
         # the existing ones have been read.
         self.annotations_loaded = False
+        self._annotations_failed = False
 
         self.sidebar = None
         self.page_tint = 'original'  # display only, never saved to the PDF
@@ -294,7 +299,7 @@ class PDFView(Gtk.ScrolledWindow):
 
             GLib.idle_add(self._fit_to_width)
 
-            GLib.timeout_add(500, self._start_annotation_load, file_path)
+            self._start_annotation_load(file_path)
 
         except Exception as e:
             self.spinner.stop()
@@ -434,23 +439,33 @@ class PDFView(Gtk.ScrolledWindow):
     # ========== ANNOTATION LOADING ==========
 
     def _start_annotation_load(self, file_path):
-        if not self.get_parent(): return False
         thread = threading.Thread(target=self._load_annotations_thread, args=(file_path,), daemon=True)
         thread.start()
-        return False
 
     def _load_annotations_thread(self, file_path):
+        from inlinea.document.pdf_storage import load_annotations_from_pdf
         try:
-            self.store.load_from_pdf(file_path)
-            GLib.idle_add(self._on_annotations_loaded)
-        except Exception:
-            pass
+            loaded = load_annotations_from_pdf(file_path)
+        except Exception as e:
+            print(f"Could not read annotations from {file_path}: {e}")
+            GLib.idle_add(self._on_annotations_failed)
+            return
+        GLib.idle_add(self._on_annotations_loaded, loaded)
 
-    def _on_annotations_loaded(self):
+    def _on_annotations_loaded(self, loaded):
+        self.store.adopt_loaded(loaded)
         self.annotations_loaded = True
         for container in self._active_containers.values():
             if container.is_loaded:
                 container.drawing_area.queue_draw()
+        return False
+
+    def _on_annotations_failed(self):
+        self._annotations_failed = True
+        window = self.get_root()
+        if hasattr(window, 'toast_overlay'):
+            window.toast_overlay.add_toast(Adw.Toast.new(self.save_blocker()))
+        return False
 
     # ========== FIT / ZOOM ==========
 
@@ -964,6 +979,17 @@ class PDFView(Gtk.ScrolledWindow):
 
     # ========== SAVING ==========
 
+    def save_blocker(self):
+        """Why the document can't be written yet, or None if it can.
+
+        Writing before the existing annotations are read would lose them.
+        """
+        if self.annotations_loaded:
+            return None
+        if self._annotations_failed:
+            return "Couldn't read this file's annotations, so saving is off"
+        return "Still reading annotations. Try again in a moment"
+
     def is_own_file(self, path):
         return os.path.realpath(path) == os.path.realpath(self.file.get_path())
 
@@ -973,6 +999,9 @@ class PDFView(Gtk.ScrolledWindow):
         Only saving over its own file marks the document as saved. Raises on
         failure, leaving the unsaved changes in place.
         """
+        reason = self.save_blocker()
+        if reason:
+            raise SaveBlocked(reason)
         target = target or self.file.get_path()
         in_place = self.is_own_file(target)
         self.store.save_to_pdf(self.render_path, target,
