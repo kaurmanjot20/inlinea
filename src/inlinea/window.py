@@ -10,6 +10,7 @@ from inlinea.ui.empty_view import EmptyView
 from inlinea.ui.thumbnail_sidebar import ThumbnailSidebar
 from inlinea.ui.insert_dialog import show_insert_dialog, PasteTextDialog
 from inlinea.document import page_factory
+from inlinea.document.text_render import fit_text_box
 from inlinea.ui.page_tint import TINTS
 from inlinea.window_manager import WindowManager
 from inlinea.session_manager import SessionManager
@@ -479,6 +480,12 @@ class InlineaWindow(Adw.ApplicationWindow):
     def on_new_tab(self, action, param):
         self.add_empty_tab()
 
+    @staticmethod
+    def _show_history_step(view, op, ann):
+        if op in ('text', 'style'):
+            fit_text_box(ann)
+        view.reload_page(ann.page_index)
+
     def on_undo(self, action, param):
         selected = self.tab_view.get_selected_page()
         if not selected:
@@ -487,8 +494,7 @@ class InlineaWindow(Adw.ApplicationWindow):
         if isinstance(view, PDFView):
             result = view.store.undo(set(view.page_order))
             if result:
-                op, ann = result
-                view.reload_page(ann.page_index)
+                self._show_history_step(view, *result)
 
     def on_redo(self, action, param):
         selected = self.tab_view.get_selected_page()
@@ -498,8 +504,7 @@ class InlineaWindow(Adw.ApplicationWindow):
         if isinstance(view, PDFView):
             result = view.store.redo(set(view.page_order))
             if result:
-                op, ann = result
-                view.reload_page(ann.page_index)
+                self._show_history_step(view, *result)
 
 
 

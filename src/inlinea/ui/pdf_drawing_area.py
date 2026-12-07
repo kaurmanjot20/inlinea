@@ -8,6 +8,7 @@ from gi.repository import Gtk, Gdk, Pango, PangoCairo
 
 from inlinea.document.engine import dispatch_render_job, RenderContext, RenderPriority
 from inlinea.ui.page_tint import paint_tint, photo_rects, tint_rgb
+from inlinea.document.text_render import fit_text_box, measuring_layout, text_layout
 
 class PDFDrawingArea(Gtk.DrawingArea):
     def __init__(self, page, scale, store, uri: str, page_index: int):
@@ -397,6 +398,8 @@ class PDFDrawingArea(Gtk.DrawingArea):
                      new_y = anchor_y - 10
                      
              self.selected_annotation.rects = [(new_x, new_y, new_w, new_h)]
+             if self.selected_annotation.type == 'text':
+                 self._refit(self.selected_annotation, "keep")
              self.queue_draw()
              return
 
@@ -454,6 +457,8 @@ class PDFDrawingArea(Gtk.DrawingArea):
         if self._resizing_handle and self.selected_annotation and self._old_rects:
             # Only record if something actually changed
             if self.selected_annotation.rects != self._old_rects:
+                if self.selected_annotation.type == 'text' and self._resizing_handle != 'move':
+                    self._refit(self.selected_annotation)
                 self.store.record_modify(self.selected_annotation.id, self._old_rects)
             
         self._resizing_handle = None
@@ -625,22 +630,8 @@ class PDFDrawingArea(Gtk.DrawingArea):
             
         x, y, w, h = ann.rects[0]
         
-        layout = PangoCairo.create_layout(c)
-        layout.set_text(ann.content, -1)
-        
-        # Configure layout
-        layout.set_width(int(w * Pango.SCALE))
-        layout.set_wrap(Pango.WrapMode.WORD_CHAR)
-        
-        # Build Font Description
-        font_desc_str = ann.font_family
-        if ann.bold: font_desc_str += " Bold"
-        if ann.italic: font_desc_str += " Italic"
-        font_desc_str += f" {ann.font_size}"
-        
-        font_desc = Pango.FontDescription(font_desc_str)
-        layout.set_font_description(font_desc)
-        
+        layout = text_layout(c, ann)
+
         # Position
         c.move_to(x, y)
         
@@ -739,21 +730,6 @@ class PDFDrawingArea(Gtk.DrawingArea):
             c.line_to(cx, cy + ch)
             c.stroke()
         
-        _ink, logical = layout.get_extents()
-        pixel_w = logical.width / Pango.SCALE
-        pixel_h = logical.height / Pango.SCALE
-        
-        # Smart resize: tightly snap the height to the text height.
-        if getattr(ann, '_auto_shrink', False):
-            new_w = pixel_w
-            ann._auto_shrink = False
-        elif self._resizing_handle:
-            new_w = w
-        else:
-            new_w = max(w, pixel_w) if ann.content else w
-            
-        ann.rects[0] = (x, y, new_w, pixel_h)
-
     def set_editing_mode(self, enabled):
         if self.editing_mode == enabled:
             return
@@ -807,24 +783,12 @@ class PDFDrawingArea(Gtk.DrawingArea):
         right = ann.content[self.cursor_position:]
         ann.content = left + text + right
         self.cursor_position += len(text)
+        self._refit(ann)
         self.queue_draw()
-    def _create_pango_layout_for_ann(self, ann):
-        surface = cairo.ImageSurface(cairo.FORMAT_ARGB32, 1, 1)
-        c = cairo.Context(surface)
-        layout = PangoCairo.create_layout(c)
-        layout.set_text(ann.content, -1)
-        if not ann.rects: return layout
-        w = ann.rects[0][2]
-        layout.set_width(int(w * Pango.SCALE))
-        layout.set_wrap(Pango.WrapMode.WORD_CHAR)
-        
-        font_desc_str = ann.font_family
-        if getattr(ann, 'bold', False): font_desc_str += " Bold"
-        if getattr(ann, 'italic', False): font_desc_str += " Italic"
-        font_desc_str += f" {getattr(ann, 'font_size', 12)}"
-        
-        layout.set_font_description(Pango.FontDescription(font_desc_str))
-        return layout
+
+    def _refit(self, ann, width="grow"):
+        """Resize a note's box after its text changed."""
+        fit_text_box(ann, width)
 
     def set_cursor_from_click(self, click_x, click_y, keep_selection=False):
         if not self.editing_mode or not self.selected_annotation or self.selected_annotation.type != 'text':
@@ -832,7 +796,7 @@ class PDFDrawingArea(Gtk.DrawingArea):
         ann = self.selected_annotation
         if not ann.rects: return
         
-        layout = self._create_pango_layout_for_ann(ann)
+        layout = measuring_layout(ann)
         ax, ay = ann.rects[0][0], ann.rects[0][1]
         
         pdf_x = click_x / self.context.scale
@@ -866,7 +830,7 @@ class PDFDrawingArea(Gtk.DrawingArea):
         ann.content = ann.content[:start] + ann.content[end:]
         self.cursor_position = start
         self.text_selection_anchor = None
-        ann._auto_shrink = True
+        self._refit(ann, "shrink")
         return True
 
     def on_key_pressed(self, controller, keyval, keycode, state):
@@ -914,12 +878,12 @@ class PDFDrawingArea(Gtk.DrawingArea):
                 self.queue_draw()
                 return True
             if self.cursor_position > 0:
-                ann._auto_shrink = True
                 self.store.record_text_change(ann.id, ann.content)
                 left = ann.content[:self.cursor_position - 1]
                 right = ann.content[self.cursor_position:]
                 ann.content = left + right
                 self.cursor_position -= 1
+                self._refit(ann, "shrink")
                 self.queue_draw()
             return True
             
@@ -928,17 +892,17 @@ class PDFDrawingArea(Gtk.DrawingArea):
                 self.queue_draw()
                 return True
             if self.cursor_position < len(ann.content):
-                ann._auto_shrink = True
                 self.store.record_text_change(ann.id, ann.content)
                 left = ann.content[:self.cursor_position]
                 right = ann.content[self.cursor_position + 1:]
                 ann.content = left + right
+                self._refit(ann, "shrink")
                 self.queue_draw()
             return True
             
         if keyval in (Gdk.KEY_Up, Gdk.KEY_Down):
             if not ann.rects: return True
-            layout = self._create_pango_layout_for_ann(ann)
+            layout = measuring_layout(ann)
             byte_index = len(ann.content[:self.cursor_position].encode('utf-8'))
             strong_pos, _ = layout.get_cursor_pos(byte_index)
             
@@ -979,12 +943,12 @@ class PDFDrawingArea(Gtk.DrawingArea):
             
         if keyval == Gdk.KEY_Return or keyval == Gdk.KEY_KP_Enter:
             self._delete_selection()
-            ann._auto_shrink = True
             self.store.record_text_change(ann.id, ann.content)
             left = ann.content[:self.cursor_position]
             right = ann.content[self.cursor_position:]
             ann.content = left + "\n" + right
             self.cursor_position += 1
+            self._refit(ann, "shrink")
             self.queue_draw()
             return True
             
@@ -999,6 +963,7 @@ class PDFDrawingArea(Gtk.DrawingArea):
                 right = ann.content[self.cursor_position:]
                 ann.content = left + text + right
                 self.cursor_position += 1
+                self._refit(ann)
                 self.queue_draw()
                 return True
             
@@ -1140,6 +1105,7 @@ class PDFDrawingArea(Gtk.DrawingArea):
                     right = ann.content[self.cursor_position:]
                     ann.content = left + text + right
                     self.cursor_position += len(text)
+                    self._refit(ann)
                     self._reset_caret()
                     self.queue_draw()
         except Exception:

@@ -6,6 +6,7 @@ from gi.repository import Gtk, Gdk, GLib, Poppler
 
 from inlinea.document.store import Annotation, AnnotationStore
 from inlinea.ui.text_dialog import TextAnnotationDialog
+from inlinea.document.text_render import fit_text_box
 
 from inlinea.ui.pdf_drawing_area import PDFDrawingArea
 from inlinea.ui.text_toolbar import TextFormattingToolbar
@@ -129,6 +130,7 @@ class PDFPageView(Gtk.Overlay):
             self.text_toolbar = None
 
     def on_text_updated(self, ann):
+        fit_text_box(ann)
         self.drawing_area.queue_draw()
         self.store.is_dirty = True
 
@@ -288,6 +290,7 @@ class PDFPageView(Gtk.Overlay):
         ann = Annotation.create(type='text', page_index=self.page_number, rects=rects, color=(0,0,0,1))
         ann.content = ""
         ann.style = "standard"
+        fit_text_box(ann)
         
         self.store.add(ann)
         
@@ -531,6 +534,7 @@ class PDFPageView(Gtk.Overlay):
         ann = Annotation.create(type='text', page_index=self.page_number, rects=rects)
         ann.content = ""
         ann.style = "standard"
+        fit_text_box(ann)
         
         self.store.add(ann)
         
@@ -551,6 +555,7 @@ class PDFPageView(Gtk.Overlay):
         ann = Annotation.create(type='text', page_index=self.page_number, rects=rects)
         ann.content = ""
         ann.style = "standard"
+        fit_text_box(ann)
         
         self.store.add(ann)
         
