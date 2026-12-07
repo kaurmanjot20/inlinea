@@ -3,6 +3,7 @@ import os
 import fitz  # PyMuPDF
 from typing import List, Tuple
 import json
+from inlinea.document.coordinates import quad_from_view, rect_from_view, to_view
 from inlinea.document.store import Annotation
 from inlinea.utils.files import atomic_write
 
@@ -56,16 +57,12 @@ def _color_from_annot(annot, annot_type: str) -> Tuple[float, float, float, floa
     return (0.0, 0.0, 0.0, 1.0)
 
 
-def _rect_to_xywh(rect: fitz.Rect) -> Tuple[float, float, float, float]:
-    return (rect.x0, rect.y0, rect.width, rect.height)
-
-
-def _annot_rects(annot, annot_type: str) -> List[Tuple[float, float, float, float]]:
-    """The areas an annotation covers, as (x, y, width, height)."""
+def _annot_rects(page, annot, annot_type: str) -> List[Tuple[float, float, float, float]]:
+    """The areas an annotation covers on the page as shown."""
     vertices = annot.vertices if annot_type in ("highlight", "underline") else None
     if not vertices:
-        return [_rect_to_xywh(annot.rect)]
-    return [_rect_to_xywh(fitz.Quad(*vertices[i:i + 4]).rect)
+        return [to_view(page, annot.rect)]
+    return [to_view(page, fitz.Quad(*vertices[i:i + 4]).rect)
             for i in range(0, len(vertices) - 3, 4)]
 
 
@@ -85,7 +82,7 @@ def load_annotations_from_pdf(file_path: str) -> List[Annotation]:
                 continue
 
             color = _color_from_annot(annot, annot_type)
-            rects = _annot_rects(annot, annot_type)
+            rects = _annot_rects(page, annot, annot_type)
 
             content = ""
             font_size = 14
@@ -220,7 +217,7 @@ def _write_page_changes(doc, page, current, removed, names: dict):
         kind = _annot_type(annot)
         if kind:
             found.append((annot.xref, annot.info.get("id", ""),
-                          _geometry(kind, _annot_rects(annot, kind))))
+                          _geometry(kind, _annot_rects(page, annot, kind))))
     all_names = [e[1] for e in found]
 
     for ann in removed:
@@ -261,12 +258,12 @@ def _update_annot(doc, page, xref: int, ann: Annotation):
     annot = page.load_annot(xref)
 
     if ann.type == "text":
-        annot.set_rect(_to_rect(ann.rects[0]))
+        annot.set_rect(rect_from_view(page, ann.rects[0]))
         annot.set_info(content=ann.content, subject=_text_meta(ann))
-        annot.update(fontsize=ann.font_size, text_color=rgb)
+        annot.update(fontsize=ann.font_size, text_color=rgb, rotate=page.rotation)
         return page
     if moved and ann.type == "square":
-        annot.set_rect(_to_rect(ann.rects[0]))
+        annot.set_rect(rect_from_view(page, ann.rects[0]))
     if recoloured:
         if ann.type == "square":
             annot.set_colors(fill=rgb)
@@ -276,19 +273,14 @@ def _update_annot(doc, page, xref: int, ann: Annotation):
     return page
 
 
-def _to_rect(rect_tuple) -> fitz.Rect:
-    x, y, w, h = rect_tuple
-    return fitz.Rect(x, y, x + w, y + h)
-
-
 def _set_quads(doc, page, xref: int, rects):
     """Move a highlight or underline without replacing it, so that replies and
     comments stay attached. PyMuPDF has no method for this.
     """
     to_pdf = ~page.transformation_matrix
-    points, bounds = [], fitz.Rect()
+    points = []
     for rect_tuple in rects:
-        quad = _to_rect(rect_tuple).quad
+        quad = quad_from_view(page, rect_tuple)
         corners = [p * to_pdf for p in (quad.ul, quad.ur, quad.ll, quad.lr)]
         points.extend(corners)
     xs, ys = [p.x for p in points], [p.y for p in points]
@@ -333,7 +325,7 @@ def _save_atomically(doc, source_path: str, target: str):
 
 
 def _add_markup_annot(page, ann: Annotation, fitz_type: int, rgb: tuple):
-    quads = [_to_rect(r) for r in ann.rects]
+    quads = [quad_from_view(page, r) for r in ann.rects]
 
     if fitz_type == fitz.PDF_ANNOT_HIGHLIGHT:
         annot = page.add_highlight_annot(quads)
@@ -359,7 +351,7 @@ def _text_meta(ann: Annotation) -> str:
 
 
 def _add_freetext_annot(page, ann: Annotation, rgb: tuple):
-    rect = _to_rect(ann.rects[0])
+    rect = rect_from_view(page, ann.rects[0])
 
     text = ann.content or ""
 
@@ -370,6 +362,7 @@ def _add_freetext_annot(page, ann: Annotation, rgb: tuple):
         fontname="helv", # PyMuPDF expects base 14 fonts here, better to leave helv and use JSON metadata for app rendering
         text_color=rgb,
         fill_color=None,
+        rotate=page.rotation,
     )
 
     annot.set_info(title=APP_CREATOR, subject=_text_meta(ann))
@@ -378,7 +371,7 @@ def _add_freetext_annot(page, ann: Annotation, rgb: tuple):
 
 
 def _add_square_annot(page, ann: Annotation, rgb: tuple):
-    rect = _to_rect(ann.rects[0])
+    rect = rect_from_view(page, ann.rects[0])
 
     if hasattr(page, "add_square_annot"):
         annot = page.add_square_annot(rect)
