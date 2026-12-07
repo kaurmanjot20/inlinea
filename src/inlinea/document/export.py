@@ -1,14 +1,17 @@
 
+import io
 import logging
 import os
 
 import cairo
+import fitz  # PyMuPDF
 import gi
 gi.require_version('Poppler', '0.18')
 from gi.repository import Gio, Poppler
 
 from inlinea.document.annot_filter import hide_editable_annots
 from inlinea.document.passwords import password_for
+from inlinea.document.protection import protection_of
 from inlinea.document.text_render import draw_text
 from inlinea.utils.files import atomic_write
 
@@ -17,7 +20,7 @@ log = logging.getLogger(__name__)
 def export_flattened_pdf(original_pdf_path, annotation_store, output_path, page_order=None):
     """Write a flattened copy. Returns False on failure.
 
-    The source is never overwritten, and a failed export leaves any existing
+    The copy has the same password and restrictions as the source. The source is never overwritten, and a failed export leaves any existing
     file at output_path as it was.
     """
     try:
@@ -34,8 +37,19 @@ def export_flattened_pdf(original_pdf_path, annotation_store, output_path, page_
         if any(not 0 <= i < n_pages for i in render_order):
             raise ValueError("page_order refers to a page that does not exist")
 
+        # Built in memory, so a protected document is never on disk without
+        # its protection
+        flattened = io.BytesIO()
+        _write_pages(document, annotation_store, flattened, render_order)
+        protection = protection_of(original_pdf_path)
+
         with atomic_write(output_path, original_pdf_path) as tmp_path:
-            _write_pages(document, annotation_store, tmp_path, render_order)
+            if protection:
+                with fitz.open("pdf", flattened.getvalue()) as copy:
+                    copy.save(tmp_path, garbage=3, deflate=True, **protection)
+            else:
+                with open(tmp_path, "wb") as out:
+                    out.write(flattened.getvalue())
         return True
 
     except Exception:
@@ -43,8 +57,8 @@ def export_flattened_pdf(original_pdf_path, annotation_store, output_path, page_
         return False
 
 
-def _write_pages(document, annotation_store, path, render_order):
-    surface = cairo.PDFSurface(path, 595, 842)
+def _write_pages(document, annotation_store, target, render_order):
+    surface = cairo.PDFSurface(target, 595, 842)
     context = cairo.Context(surface)
 
     for orig_page_num in render_order:
