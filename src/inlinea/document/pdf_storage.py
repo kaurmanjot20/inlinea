@@ -1,10 +1,10 @@
 
 import os
-import tempfile
 import fitz  # PyMuPDF
 from typing import List, Tuple
 import json
 from inlinea.document.store import Annotation
+from inlinea.utils.files import atomic_write
 
 APP_CREATOR = "Inlinea"
 
@@ -211,20 +211,10 @@ def save_annotations_to_pdf(
 
 
 def _save_atomically(doc, source_path: str, target: str):
-    # Keep the destination's permissions; a new file takes the source's.
-    mode_from = target if os.path.exists(target) else source_path
-    mode = os.stat(mode_from).st_mode & 0o777
-    fd, tmp_path = tempfile.mkstemp(suffix='.pdf', dir=os.path.dirname(target))
-    os.close(fd)
-    try:
-        doc.save(tmp_path, garbage=4, deflate=True)
+    with atomic_write(target, source_path) as tmp_path:
+        # A full save drops encryption unless told to keep it
+        doc.save(tmp_path, garbage=4, deflate=True, encryption=fitz.PDF_ENCRYPT_KEEP)
         doc.close()
-        os.chmod(tmp_path, mode)
-        os.replace(tmp_path, target)
-    except BaseException:
-        if os.path.exists(tmp_path):
-            os.unlink(tmp_path)
-        raise
 
 
 def _add_markup_annot(page, ann: Annotation, fitz_type: int, rgb: tuple):
