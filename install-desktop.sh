@@ -17,7 +17,9 @@ echo "Setting up Inlinea desktop integration..."
 mkdir -p "$BIN_DIR"
 cat <<EOF > "$BIN_DIR/inlinea"
 #!/bin/bash
-cd "$SRC_DIR" && python3 -m inlinea "\$@"
+# No cd: relative file paths must resolve from the caller's folder
+export PYTHONPATH="$SRC_DIR/src\${PYTHONPATH:+:\$PYTHONPATH}"
+exec python3 -m inlinea "\$@"
 EOF
 chmod +x "$BIN_DIR/inlinea"
 echo "Created executable wrapper at $BIN_DIR/inlinea"

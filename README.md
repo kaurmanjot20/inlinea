@@ -63,8 +63,8 @@ sudo apt install \
 git clone https://github.com/kaurmanjot20/inlinea.git
 cd inlinea
 
-# Run directly from source
-python3 -m inlinea
+# Run directly from source (the code is under src/)
+PYTHONPATH=src python3 -m inlinea
 ```
 
 **Arch Linux:**
@@ -74,9 +74,12 @@ sudo pacman -S gtk4 libadwaita python-gobject python-cairo poppler-glib python-p
 git clone https://github.com/kaurmanjot20/inlinea.git
 cd inlinea
 
-# Run directly from source
-python3 -m inlinea
+# Run directly from source (the code is under src/)
+PYTHONPATH=src python3 -m inlinea
 ```
+
+To run `python3 -m inlinea` without `PYTHONPATH`, install the package first with
+`pip install --user -e .`.
 
 ### Working in a virtualenv
 
