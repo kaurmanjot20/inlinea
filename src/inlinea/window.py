@@ -849,6 +849,13 @@ class InlineaWindow(Adw.ApplicationWindow):
                 file = d.get_file()
                 path = file.get_path()
 
+                # After inserting pages, render_path is a working copy
+                if view.is_own_file(path):
+                    self.toast_overlay.add_toast(Adw.Toast.new(
+                        "Export can't overwrite the open file. Choose another name"))
+                    d.destroy()
+                    return
+
                 from inlinea.document.export import export_flattened_pdf
                 success = export_flattened_pdf(view.render_path, view.store, path, page_order=page_order)
                 
