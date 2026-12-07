@@ -8,6 +8,7 @@ gi.require_version('Poppler', '0.18')
 from gi.repository import Gio, Poppler
 
 from inlinea.document.annot_filter import hide_editable_annots
+from inlinea.document.passwords import password_for
 from inlinea.document.text_render import draw_text
 from inlinea.utils.files import atomic_write
 
@@ -25,7 +26,7 @@ def export_flattened_pdf(original_pdf_path, annotation_store, output_path, page_
 
         # Encodes characters such as # and % that a URI gives other meanings
         uri = Gio.File.new_for_path(original_pdf_path).get_uri()
-        document = Poppler.Document.new_from_file(uri, None)
+        document = Poppler.Document.new_from_file(uri, password_for(original_pdf_path))
         n_pages = document.get_n_pages()
 
         # page_order may leave pages out; natural order if not provided

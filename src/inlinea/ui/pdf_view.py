@@ -6,11 +6,13 @@ import os
 import threading
 import bisect
 
-from inlinea.document.loading import load_document
+from inlinea.document.loading import load_document, needs_password
+from inlinea.document import passwords
 from inlinea.document.engine import invalidate_document
 from inlinea.document import working_copy
 from inlinea.ui.page_view import PDFPageView
 from inlinea.document.store import AnnotationStore
+from inlinea.ui.password_prompt import PasswordPrompt
 
 
 log = logging.getLogger(__name__)
@@ -217,6 +219,7 @@ class PDFView(Gtk.ScrolledWindow):
         # the existing ones have been read.
         self.annotations_loaded = False
         self._annotations_failed = False
+        self._password_prompt = None  # shown while the PDF is locked
 
         self.sidebar = None
         self.page_tint = 'original'  # display only, never saved to the PDF
@@ -275,6 +278,9 @@ class PDFView(Gtk.ScrolledWindow):
             render_file = Gio.File.new_for_path(self.render_path)
             self.document = load_document(render_file)
 
+            if not self.document and needs_password(render_file):
+                self._show_password_prompt()
+                return
 
             if not self.document:
                 raise Exception("Failed to load PDF via Poppler")
@@ -306,6 +312,21 @@ class PDFView(Gtk.ScrolledWindow):
             self.spinner.stop()
             self.spinner_box.set_visible(False)
             self.show_error(f"Failed to load PDF: {e}")
+
+    def _show_password_prompt(self):
+        self.spinner.stop()
+        self.spinner_box.set_visible(False)
+        self._password_prompt = PasswordPrompt(self._unlock)
+        self.overlay.add_overlay(self._password_prompt)
+
+    def _unlock(self, password):
+        if not load_document(Gio.File.new_for_path(self.render_path), password):
+            return False
+        passwords.remember(self.render_path, password)
+        self.overlay.remove_overlay(self._password_prompt)
+        self._password_prompt = None
+        self.load_pdf()
+        return True
 
     def _setup_page_box(self):
         child = self.page_box.get_first_child()
@@ -985,6 +1006,8 @@ class PDFView(Gtk.ScrolledWindow):
 
         Writing before the existing annotations are read would lose them.
         """
+        if self._password_prompt:
+            return "Enter the PDF's password first"
         if self.annotations_loaded:
             return None
         if self._annotations_failed:

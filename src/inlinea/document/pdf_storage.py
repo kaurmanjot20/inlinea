@@ -5,6 +5,7 @@ import fitz  # PyMuPDF
 from typing import List, Tuple
 import json
 from inlinea.document.coordinates import quad_from_view, rect_from_view, to_view
+from inlinea.document.passwords import open_pdf
 from inlinea.document.store import Annotation
 from inlinea.utils.files import atomic_write
 
@@ -74,7 +75,7 @@ def load_annotations_from_pdf(file_path: str) -> List[Annotation]:
     that a failed read is never mistaken for a file without annotations.
     """
     annotations = []
-    doc = fitz.open(file_path)
+    doc = open_pdf(file_path)
 
     for page_index in range(len(doc)):
         page = doc[page_index]
@@ -148,7 +149,7 @@ def save_annotations_to_pdf(
     Only annotations that were added, changed or removed are touched. Returns
     {annotation id: name it has in the written file}.
     """
-    doc = fitz.open(source_path)
+    doc = open_pdf(source_path)
     try:
         n_pages = len(doc)
 

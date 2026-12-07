@@ -12,6 +12,8 @@ import cairo
 import fitz  # PyMuPDF
 from gi.repository import Gio
 
+from inlinea.document.passwords import open_pdf
+
 log = logging.getLogger(__name__)
 
 # (id, menu label, colour). These colour the page itself, so they are fixed
@@ -59,7 +61,7 @@ def _photo_rects(path, mtime_ns, size, page_index):
     # mtime_ns and size are only there to expire entries when the file changes.
     # PyMuPDF is used because Poppler's image positions are wrong on rotated
     # and cropped pages.
-    with fitz.open(path) as doc:
+    with open_pdf(path) as doc:
         page = doc[page_index]
         bounds = page.rect
         rects = []

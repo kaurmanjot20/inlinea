@@ -5,11 +5,12 @@ import queue
 import time
 import gi
 gi.require_version('Poppler', '0.18')
-from gi.repository import GLib, Poppler
+from gi.repository import Gio, GLib, Poppler
 
 from .job import RenderTextureJob
 from .context import RenderContext
 from inlinea.document.annot_filter import hide_editable_annots
+from inlinea.document.passwords import password_for
 
 log = logging.getLogger(__name__)
 
@@ -29,7 +30,8 @@ def _get_thread_local_page(uri: str, page_index: int) -> Poppler.Page:
     gen = _doc_generation.get(uri, 0)
     cached = _thread_local.documents.get(uri)
     if cached is None or cached[0] != gen:
-        cached = (gen, Poppler.Document.new_from_file(uri, None))
+        password = password_for(Gio.File.new_for_uri(uri).get_path())
+        cached = (gen, Poppler.Document.new_from_file(uri, password))
         _thread_local.documents[uri] = cached
     page = cached[1].get_page(page_index)
     hide_editable_annots(page)
