@@ -14,14 +14,38 @@ def text_layout(context, ann) -> Pango.Layout:
     layout.set_width(int(ann.rects[0][2] * Pango.SCALE))
     layout.set_wrap(Pango.WrapMode.WORD_CHAR)
 
-    description = ann.font_family
+    description = Pango.FontDescription()
+    description.set_family(ann.font_family)
     if ann.bold:
-        description += " Bold"
+        description.set_weight(Pango.Weight.BOLD)
     if ann.italic:
-        description += " Italic"
-    description += f" {ann.font_size}"
-    layout.set_font_description(Pango.FontDescription(description))
+        description.set_style(Pango.Style.ITALIC)
+    # Absolute, so that size 14 is 14 PDF points, as saved in the file. A
+    # point size would be scaled up by the screen's 96 DPI.
+    description.set_absolute_size(ann.font_size * Pango.SCALE)
+    layout.set_font_description(description)
     return layout
+
+
+def draw_text(context, ann, layout=None):
+    """Draw a note in its colour, with its underline."""
+    x, y = ann.rects[0][0], ann.rects[0][1]
+    layout = layout or text_layout(context, ann)
+    context.set_source_rgba(*(ann.color or (0, 0, 0, 1)))
+    context.move_to(x, y)
+    PangoCairo.show_layout(context, layout)
+
+    if ann.underline:
+        # Drawn by hand: Pango's own underline can be uneven when scaled
+        context.set_line_width(ann.font_size / 15.0)
+        line_y = y
+        for line in layout.get_lines_readonly():
+            extents = line.get_extents()[1]
+            width, height = extents.width / Pango.SCALE, extents.height / Pango.SCALE
+            context.move_to(x, line_y + height * 0.9)  # slightly below the baseline
+            context.line_to(x + width, line_y + height * 0.9)
+            context.stroke()
+            line_y += height
 
 
 def measuring_layout(ann) -> Pango.Layout:

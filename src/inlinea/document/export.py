@@ -4,11 +4,10 @@ import os
 import cairo
 import gi
 gi.require_version('Poppler', '0.18')
-gi.require_version('Pango', '1.0')
-gi.require_version('PangoCairo', '1.0')
-from gi.repository import Poppler, Pango, PangoCairo
+from gi.repository import Gio, Poppler
 
 from inlinea.document.annot_filter import hide_editable_annots
+from inlinea.document.text_render import draw_text
 from inlinea.utils.files import atomic_write
 
 def export_flattened_pdf(original_pdf_path, annotation_store, output_path, page_order=None):
@@ -88,17 +87,7 @@ def draw_annotations(c, annotations):
 
         elif ann.type == 'text':
             if not ann.rects: continue
-            x, y, w, h = ann.rects[0]
-
-            layout = PangoCairo.create_layout(c)
-            layout.set_text(ann.content, -1)
-
-            font_desc = Pango.FontDescription("Sans 14")
-            layout.set_font_description(font_desc)
-
-            c.set_source_rgba(r, g, b, 1.0)
-            c.move_to(x, y)
-            PangoCairo.show_layout(c, layout)
+            draw_text(c, ann)
 
         elif ann.type == 'square':
             c.set_operator(cairo.OPERATOR_MULTIPLY)

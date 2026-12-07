@@ -8,7 +8,7 @@ from gi.repository import Gtk, Gdk, Pango, PangoCairo
 
 from inlinea.document.engine import dispatch_render_job, RenderContext, RenderPriority
 from inlinea.ui.page_tint import paint_tint, photo_rects, tint_rgb
-from inlinea.document.text_render import fit_text_box, measuring_layout, text_layout
+from inlinea.document.text_render import draw_text, fit_text_box, measuring_layout, text_layout
 
 class PDFDrawingArea(Gtk.DrawingArea):
     def __init__(self, page, scale, store, uri: str, page_index: int):
@@ -695,25 +695,7 @@ class PDFDrawingArea(Gtk.DrawingArea):
                     break
             c.restore()
         
-        # Draw Text
-        c.move_to(x, y)
-        PangoCairo.show_layout(c, layout)
-        
-        # Underline (Manual since Pango underline can be tricky with scaling)
-        if ann.underline:
-            _ink, logical = layout.get_extents()
-            text_h = logical.height / Pango.SCALE
-            lines = layout.get_lines()
-            line_y = y
-            for line in lines:
-                ext = line.get_extents()[1]
-                lw = ext.width / Pango.SCALE
-                lh = ext.height / Pango.SCALE
-                c.set_line_width(ann.font_size / 15.0)
-                c.move_to(x, line_y + lh * 0.9) # Slightly below baseline
-                c.line_to(x + lw, line_y + lh * 0.9)
-                c.stroke()
-                line_y += lh
+        draw_text(c, ann, layout)
         
         # Draw Caret if in editing mode and selected
         if self.editing_mode and self.selected_annotation == ann and self.caret_visible:
