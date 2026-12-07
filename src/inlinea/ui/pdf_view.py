@@ -1021,16 +1021,9 @@ class PDFView(Gtk.ScrolledWindow):
         if not order or not self.has_page_changes():
             return
 
-        new_index = {orig: i for i, orig in enumerate(order)}
         # Annotations on pages left out of the saved file must go, or they
         # would show up on whichever page now has that index.
-        self.store.annotations = [
-            a for a in self.store.annotations if a.page_index in new_index
-        ]
-        for ann in self.store.annotations:
-            ann.page_index = new_index[ann.page_index]
-        # Undo history references pre-save page indices; drop it.
-        self.store.clear_history()
+        self.store.keep_pages({orig: i for i, orig in enumerate(order)})
 
         self.render_path = self.file.get_path()
         uri = self.render_uri

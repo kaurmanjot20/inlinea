@@ -21,6 +21,17 @@ class Annotation:
     italic: bool = False
     underline: bool = False
 
+    # Where this annotation is in the file; empty for one not yet saved
+    pdf_id: str = ""  # the PDF's /NM name
+    pdf_xref: int = 0
+    pdf_info: Optional[dict] = None  # author and comment from the file
+    original: Optional[tuple] = None  # snapshot() as it is in the file
+
+    def snapshot(self) -> tuple:
+        """The values a save writes, for telling whether any have changed."""
+        return (tuple(tuple(r) for r in self.rects), tuple(self.color), self.content,
+                self.font_size, self.font_family, self.bold, self.italic, self.underline)
+
     @classmethod
     def create(cls, type: str, page_index: int, rects: List[Tuple[float, float, float, float]],
                color: Tuple[float, float, float, float] = None, content: str = ""):
@@ -65,6 +76,8 @@ class AnnotationStore:
 
     def __init__(self):
         self.annotations: List[Annotation] = []
+        # Annotations that are in the file, by id, including ones since removed
+        self._in_file = {}
         self._is_dirty: bool = False
         self.on_dirty_changed = None  # Callback function(is_dirty: bool)
 
@@ -96,7 +109,18 @@ class AnnotationStore:
 
     def adopt_loaded(self, loaded: List[Annotation]):
         """Add the file's annotations, keeping any made while it was read."""
+        self._in_file = {a.id: a for a in loaded}
         self.annotations = list(loaded) + self.annotations
+
+    def keep_pages(self, new_index: dict):
+        """Renumber after pages were moved or removed in the saved file."""
+        self.annotations = [a for a in self.annotations if a.page_index in new_index]
+        # Annotations on removed pages left the file with them
+        self._in_file = {k: a for k, a in self._in_file.items() if a.page_index in new_index}
+        for ann in {id(a): a for a in self.annotations + list(self._in_file.values())}.values():
+            ann.page_index = new_index[ann.page_index]
+        # Undo history refers to the old page numbers
+        self.clear_history()
 
     def save_to_pdf(self, source_path: str, output_path: str, page_order=None,
                     mark_saved: bool = True):
@@ -104,8 +128,16 @@ class AnnotationStore:
         document still counts its changes as unsaved."""
         from inlinea.document.pdf_storage import save_annotations_to_pdf
 
-        save_annotations_to_pdf(source_path, output_path, self.annotations, page_order=page_order)
+        current = {a.id for a in self.annotations}
+        removed = [a for k, a in self._in_file.items() if k not in current]
+        names = save_annotations_to_pdf(source_path, output_path, self.annotations,
+                                        removed=removed, page_order=page_order)
         if mark_saved:
+            for ann in self.annotations:
+                ann.pdf_id = names.get(ann.id, ann.pdf_id)
+                ann.pdf_xref = 0  # a full save renumbers objects; pdf_id stays
+                ann.original = ann.snapshot()
+            self._in_file = {a.id: a for a in self.annotations}
             self.is_dirty = False
 
     # ========== CRUD ==========

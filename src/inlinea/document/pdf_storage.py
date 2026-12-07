@@ -18,10 +18,16 @@ _SUPPORTED_TYPES = {
 _TYPE_TO_FITZ = {v: k for k, v in _SUPPORTED_TYPES.items()}
 
 
-def _is_supported(annot) -> bool:
-    return annot.type[0] in _SUPPORTED_TYPES
+def _annot_type(annot):
+    """Inlinea's name for an annotation it can edit, else None.
 
-
+    It draws squares as filled areas, so an outline-only square from another
+    app is left alone.
+    """
+    kind = _SUPPORTED_TYPES.get(annot.type[0])
+    if kind == "square" and not annot.colors.get("fill"):
+        return None
+    return kind
 
 
 def _color_from_annot(annot, annot_type: str) -> Tuple[float, float, float, float]:
@@ -50,16 +56,17 @@ def _color_from_annot(annot, annot_type: str) -> Tuple[float, float, float, floa
     return (0.0, 0.0, 0.0, 1.0)
 
 
-def _quads_to_rects(quads) -> List[Tuple[float, float, float, float]]:
-    rects = []
-    for q in quads:
-        r = q.rect
-        rects.append((r.x0, r.y0, r.width, r.height))
-    return rects
-
-
 def _rect_to_xywh(rect: fitz.Rect) -> Tuple[float, float, float, float]:
     return (rect.x0, rect.y0, rect.width, rect.height)
+
+
+def _annot_rects(annot, annot_type: str) -> List[Tuple[float, float, float, float]]:
+    """The areas an annotation covers, as (x, y, width, height)."""
+    vertices = annot.vertices if annot_type in ("highlight", "underline") else None
+    if not vertices:
+        return [_rect_to_xywh(annot.rect)]
+    return [_rect_to_xywh(fitz.Quad(*vertices[i:i + 4]).rect)
+            for i in range(0, len(vertices) - 3, 4)]
 
 
 def load_annotations_from_pdf(file_path: str) -> List[Annotation]:
@@ -73,27 +80,12 @@ def load_annotations_from_pdf(file_path: str) -> List[Annotation]:
         page = doc[page_index]
 
         for annot in page.annots():
-            annot_fitz_type = annot.type[0]
-
-            if annot_fitz_type not in _SUPPORTED_TYPES:
+            annot_type = _annot_type(annot)
+            if annot_type is None:
                 continue
 
-            annot_type = _SUPPORTED_TYPES[annot_fitz_type]
             color = _color_from_annot(annot, annot_type)
-
-            # Extract rects
-            if annot_type in ("highlight", "underline"):
-                quads = annot.vertices
-                if quads:
-                    quad_list = []
-                    for i in range(0, len(quads), 4):
-                        if i + 3 < len(quads):
-                            quad_list.append(fitz.Quad(quads[i], quads[i+1], quads[i+2], quads[i+3]))
-                    rects = _quads_to_rects(quad_list)
-                else:
-                    rects = [_rect_to_xywh(annot.rect)]
-            else:
-                rects = [_rect_to_xywh(annot.rect)]
+            rects = _annot_rects(annot, annot_type)
 
             content = ""
             font_size = 14
@@ -132,6 +124,11 @@ def load_annotations_from_pdf(file_path: str) -> List[Annotation]:
                 ann.italic = italic
                 ann.underline = underline
 
+            info = annot.info
+            ann.pdf_id = info.get("id", "")
+            ann.pdf_xref = annot.xref
+            ann.pdf_info = {k: info.get(k, "") for k in ("title", "content", "subject")}
+            ann.original = ann.snapshot()
             annotations.append(ann)
 
     doc.close()
@@ -142,72 +139,190 @@ def save_annotations_to_pdf(
     source_path: str,
     output_path: str,
     annotations: List[Annotation],
+    removed: List[Annotation] = (),
     page_order: List[int] = None,
-) -> None:
+) -> dict:
+    """Write source_path plus the changes made in the app to output_path.
+
+    Only annotations that were added, changed or removed are touched. Returns
+    {annotation id: name it has in the written file}.
+    """
     doc = fitz.open(source_path)
-    n_pages = len(doc)
-
-    # page_order may leave pages out, but must not repeat or invent them.
-    if page_order is not None and (
-        not page_order
-        or len(set(page_order)) != len(page_order)
-        or any(not 0 <= i < n_pages for i in page_order)
-    ):
-        doc.close()
-        raise ValueError(f"Invalid page order for a {n_pages}-page document")
-
-    # Phase 1: Remove ALL supported annotations
-    for page_index in range(n_pages):
-        page = doc[page_index]
-        annots_to_delete = [a for a in page.annots() if _is_supported(a)]
-        for annot in annots_to_delete:
-            page.delete_annot(annot)
-
-    # Phase 2: Re-add annotations at their original page positions.
-    # fitz.select() will carry annotations with their pages in Phase 3,
-    # so no manual page_index remapping is needed here.
-    for ann in annotations:
-        orig_idx = ann.page_index
-        if orig_idx < 0 or orig_idx >= n_pages:
-            continue
-
-        page = doc[orig_idx]
-        r, g, b, a = ann.color
-
-        # An error here aborts the save: writing the file without this
-        # annotation would lose it while reporting success.
-        if ann.type == "highlight":
-            _add_markup_annot(page, ann, fitz.PDF_ANNOT_HIGHLIGHT, (r, g, b))
-        elif ann.type == "underline":
-            _add_markup_annot(page, ann, fitz.PDF_ANNOT_UNDERLINE, (r, g, b))
-        elif ann.type == "text":
-            _add_freetext_annot(page, ann, (r, g, b))
-        elif ann.type == "square":
-            _add_square_annot(page, ann, (r, g, b))
-
-    # Phase 3: Apply the page order if it differs from the file's.
-    # fitz.select() moves pages (and their content) to new positions and drops
-    # any page that is not listed.
-    page_reordered = page_order is not None and list(page_order) != list(range(n_pages))
-
-    # Phase 4: Save.
-    # An incremental save is only possible onto the source file, is unreliable
-    # after a page reorder, and is refused for files MuPDF had to repair on
-    # opening. Every other case writes a temp file in the destination directory
-    # and atomically replaces the destination (PyMuPDF also refuses a full save
-    # onto the file it has open).
-    target = os.path.realpath(output_path)
-    same_file = target == os.path.realpath(source_path)
     try:
+        n_pages = len(doc)
+
+        # page_order may leave pages out, but must not repeat or invent them.
+        if page_order is not None and (
+            not page_order
+            or len(set(page_order)) != len(page_order)
+            or any(not 0 <= i < n_pages for i in page_order)
+        ):
+            raise ValueError(f"Invalid page order for a {n_pages}-page document")
+
+        # Changes are made at the original page positions; fitz.select()
+        # carries annotations along with their pages afterwards.
+        names = {}
+        for page_index in sorted({a.page_index for a in [*annotations, *removed]}):
+            if 0 <= page_index < n_pages:
+                _write_page_changes(
+                    doc, doc[page_index],
+                    [a for a in annotations if a.page_index == page_index],
+                    [a for a in removed if a.page_index == page_index],
+                    names)
+
+        # fitz.select() moves pages (and their content) to new positions and
+        # drops any page that is not listed.
+        page_reordered = page_order is not None and list(page_order) != list(range(n_pages))
+
+        # An incremental save is only possible onto the source file, is
+        # unreliable after a page reorder, and is refused for files MuPDF had
+        # to repair on opening. Every other case writes a temp file in the
+        # destination directory and atomically replaces the destination
+        # (PyMuPDF also refuses a full save onto the file it has open).
+        target = os.path.realpath(output_path)
+        same_file = target == os.path.realpath(source_path)
         if same_file and not page_reordered and doc.can_save_incrementally():
             doc.save(doc.name, incremental=True, encryption=fitz.PDF_ENCRYPT_KEEP)
         else:
             if page_reordered:
                 doc.select(page_order)
             _save_atomically(doc, source_path, target)
+        return names
     finally:
         if not doc.is_closed:
             doc.close()
+
+
+def _geometry(annot_type: str, rects) -> tuple:
+    return (annot_type, tuple(tuple(round(v, 1) for v in r) for r in rects))
+
+
+def _find_in_file(ann: Annotation, found: list):
+    """Pick ann's entry out of [(xref, name, geometry)], or None.
+
+    The name is reliable once Inlinea has saved it. Otherwise the type and
+    position must match, preferring the object number it was read from.
+    """
+    if ann.original is None:
+        return None
+    wanted = _geometry(ann.type, ann.original[0])
+    same_name = [e for e in found if ann.pdf_id and e[1] == ann.pdf_id]
+    if len(same_name) == 1:
+        return same_name[0]
+    same_place = [e for e in found if e[2] == wanted]
+    return next((e for e in same_place if e[0] == ann.pdf_xref),
+                same_place[0] if same_place else None)
+
+
+def _write_page_changes(doc, page, current, removed, names: dict):
+    found = []
+    for annot in page.annots():
+        kind = _annot_type(annot)
+        if kind:
+            found.append((annot.xref, annot.info.get("id", ""),
+                          _geometry(kind, _annot_rects(annot, kind))))
+    all_names = [e[1] for e in found]
+
+    for ann in removed:
+        entry = _find_in_file(ann, found)
+        if entry:
+            found.remove(entry)
+            page.delete_annot(page.load_annot(entry[0]))
+
+    for ann in current:
+        entry = _find_in_file(ann, found)
+        if entry:
+            found.remove(entry)
+            xref, name = entry[0], entry[1]
+            if ann.snapshot() != ann.original:
+                page = _update_annot(doc, page, xref, ann)
+        else:
+            xref, name = _add_annot(page, ann).xref, ""
+        # Give it a unique name, so it can be found after objects are renumbered
+        if not name or all_names.count(name) > 1:
+            name = f"inlinea-{ann.id}"
+            doc.xref_set_key(xref, "NM", fitz.get_pdf_str(name))
+        names[ann.id] = name
+
+
+def _update_annot(doc, page, xref: int, ann: Annotation):
+    """Change only what differs, keeping everything else about the annotation.
+
+    Returns the page, which has to be reloaded after moving a highlight.
+    """
+    old_rects, old_color = ann.original[0], ann.original[1]
+    moved = tuple(tuple(r) for r in ann.rects) != old_rects
+    recoloured = tuple(ann.color) != old_color
+    rgb = tuple(ann.color[:3])
+
+    if moved and ann.type in ("highlight", "underline"):
+        _set_quads(doc, page, xref, ann.rects)
+        page = doc.reload_page(page)
+    annot = page.load_annot(xref)
+
+    if ann.type == "text":
+        annot.set_rect(_to_rect(ann.rects[0]))
+        annot.set_info(content=ann.content, subject=_text_meta(ann))
+        annot.update(fontsize=ann.font_size, text_color=rgb)
+        return page
+    if moved and ann.type == "square":
+        annot.set_rect(_to_rect(ann.rects[0]))
+    if recoloured:
+        if ann.type == "square":
+            annot.set_colors(fill=rgb)
+        else:
+            annot.set_colors(stroke=rgb)
+    annot.update()
+    return page
+
+
+def _to_rect(rect_tuple) -> fitz.Rect:
+    x, y, w, h = rect_tuple
+    return fitz.Rect(x, y, x + w, y + h)
+
+
+def _set_quads(doc, page, xref: int, rects):
+    """Move a highlight or underline without replacing it, so that replies and
+    comments stay attached. PyMuPDF has no method for this.
+    """
+    to_pdf = ~page.transformation_matrix
+    points, bounds = [], fitz.Rect()
+    for rect_tuple in rects:
+        quad = _to_rect(rect_tuple).quad
+        corners = [p * to_pdf for p in (quad.ul, quad.ur, quad.ll, quad.lr)]
+        points.extend(corners)
+    xs, ys = [p.x for p in points], [p.y for p in points]
+    doc.xref_set_key(xref, "QuadPoints",
+                     "[%s]" % " ".join(f"{p.x:g} {p.y:g}" for p in points))
+    doc.xref_set_key(xref, "Rect",
+                     f"[{min(xs):g} {min(ys):g} {max(xs):g} {max(ys):g}]")
+
+
+def _add_annot(page, ann: Annotation):
+    rgb = tuple(ann.color[:3])
+    if not ann.rects:
+        raise ValueError(f"A {ann.type} annotation has no area")
+    if ann.type == "highlight":
+        annot = _add_markup_annot(page, ann, fitz.PDF_ANNOT_HIGHLIGHT, rgb)
+    elif ann.type == "underline":
+        annot = _add_markup_annot(page, ann, fitz.PDF_ANNOT_UNDERLINE, rgb)
+    elif ann.type == "text":
+        annot = _add_freetext_annot(page, ann, rgb)
+    elif ann.type == "square":
+        annot = _add_square_annot(page, ann, rgb)
+    else:
+        raise ValueError(f"Unknown annotation type: {ann.type}")
+
+    # Undoing a deletion after a save puts back the original author and comment
+    if ann.pdf_info:
+        info = ann.pdf_info
+        if ann.type == "text":
+            annot.set_info(title=info["title"])
+        else:
+            annot.set_info(title=info["title"], content=info["content"],
+                           subject=info["subject"])
+        annot.update()
+    return annot
 
 
 def _save_atomically(doc, source_path: str, target: str):
@@ -218,14 +333,7 @@ def _save_atomically(doc, source_path: str, target: str):
 
 
 def _add_markup_annot(page, ann: Annotation, fitz_type: int, rgb: tuple):
-    quads = []
-    for rect_tuple in ann.rects:
-        x, y, w, h = rect_tuple
-        r = fitz.Rect(x, y, x + w, y + h)
-        quads.append(r)
-
-    if not quads:
-        return
+    quads = [_to_rect(r) for r in ann.rects]
 
     if fitz_type == fitz.PDF_ANNOT_HIGHLIGHT:
         annot = page.add_highlight_annot(quads)
@@ -235,14 +343,23 @@ def _add_markup_annot(page, ann: Annotation, fitz_type: int, rgb: tuple):
     annot.set_colors(stroke=rgb)
     annot.set_info(title=APP_CREATOR)
     annot.update()
+    return annot
+
+
+def _text_meta(ann: Annotation) -> str:
+    """Styling that the PDF text annotation can't hold, kept in its subject."""
+    return json.dumps({
+        "font_size": ann.font_size,
+        "font_family": ann.font_family,
+        "bold": ann.bold,
+        "italic": ann.italic,
+        "underline": ann.underline,
+        "color": list(ann.color)
+    })
 
 
 def _add_freetext_annot(page, ann: Annotation, rgb: tuple):
-    if not ann.rects:
-        return
-
-    x, y, w, h = ann.rects[0]
-    rect = fitz.Rect(x, y, x + w, y + h)
+    rect = _to_rect(ann.rects[0])
 
     text = ann.content or ""
 
@@ -255,25 +372,14 @@ def _add_freetext_annot(page, ann: Annotation, rgb: tuple):
         fill_color=None,
     )
 
-    meta = {
-        "font_size": ann.font_size,
-        "font_family": ann.font_family,
-        "bold": ann.bold,
-        "italic": ann.italic,
-        "underline": ann.underline,
-        "color": list(ann.color)
-    }
-
-    annot.set_info(title=APP_CREATOR, subject=json.dumps(meta))
+    annot.set_info(title=APP_CREATOR, subject=_text_meta(ann))
     annot.update()
+    return annot
 
 
 def _add_square_annot(page, ann: Annotation, rgb: tuple):
-    if not ann.rects: return
-    
-    x, y, w, h = ann.rects[0]
-    rect = fitz.Rect(x, y, x + w, y + h) # x0, y0, x1, y1
-    
+    rect = _to_rect(ann.rects[0])
+
     if hasattr(page, "add_square_annot"):
         annot = page.add_square_annot(rect)
     else:
@@ -283,3 +389,4 @@ def _add_square_annot(page, ann: Annotation, rgb: tuple):
     annot.set_opacity(0.4)
     annot.set_info(title=APP_CREATOR)
     annot.update()
+    return annot
