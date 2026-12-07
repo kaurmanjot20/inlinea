@@ -155,7 +155,7 @@ class InlineaWindow(Adw.ApplicationWindow):
         if app:
             app.set_accels_for_action("win.open_document", ["<Ctrl>o"])
             app.set_accels_for_action("win.undo", ["<Ctrl>z"])
-            app.set_accels_for_action("win.redo", ["<Ctrl>y"])
+            app.set_accels_for_action("win.redo", ["<Ctrl>y", "<Ctrl><Shift>z"])
             app.set_accels_for_action("win.zoom_in", ["<Ctrl>plus", "<Ctrl>equal", "<Ctrl>KP_Add"])
             app.set_accels_for_action("win.zoom_out", ["<Ctrl>minus", "<Ctrl>KP_Subtract"])
             app.set_accels_for_action("win.zoom_reset", ["<Ctrl>0", "<Ctrl>KP_0"])
