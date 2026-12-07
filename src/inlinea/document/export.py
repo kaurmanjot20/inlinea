@@ -8,6 +8,7 @@ gi.require_version('Pango', '1.0')
 gi.require_version('PangoCairo', '1.0')
 from gi.repository import Poppler, Pango, PangoCairo
 
+from inlinea.document.annot_filter import hide_editable_annots
 from inlinea.utils.files import atomic_write
 
 def export_flattened_pdf(original_pdf_path, annotation_store, output_path, page_order=None):
@@ -48,8 +49,9 @@ def _write_pages(document, annotation_store, path, render_order):
 
         surface.set_size(w, h)
 
+        hide_editable_annots(page)
         context.save()
-        page.render_for_printing_with_options(context, Poppler.PrintFlags.DOCUMENT)
+        page.render_for_printing_with_options(context, Poppler.PrintFlags.MARKUP_ANNOTS)
         context.restore()
 
         page_anns = annotation_store.get_for_page(orig_page_num)

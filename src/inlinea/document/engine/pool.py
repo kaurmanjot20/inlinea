@@ -8,6 +8,7 @@ from gi.repository import GLib, Poppler
 
 from .job import RenderTextureJob
 from .context import RenderContext
+from inlinea.document.annot_filter import hide_editable_annots
 
 _render_queue = queue.PriorityQueue()
 _thread_local = threading.local()
@@ -27,7 +28,9 @@ def _get_thread_local_page(uri: str, page_index: int) -> Poppler.Page:
     if cached is None or cached[0] != gen:
         cached = (gen, Poppler.Document.new_from_file(uri, None))
         _thread_local.documents[uri] = cached
-    return cached[1].get_page(page_index)
+    page = cached[1].get_page(page_index)
+    hide_editable_annots(page)
+    return page
 
 def _render_page_to_surface(page: Poppler.Page, context: RenderContext) -> cairo.ImageSurface:
     width, height = page.get_size()
@@ -58,8 +61,8 @@ def _render_page_to_surface(page: Poppler.Page, context: RenderContext) -> cairo
         
     cairo_ctx.scale(render_scale, render_scale)
         
-    # Render via Poppler
-    page.render_for_printing_with_options(cairo_ctx, Poppler.PrintFlags.DOCUMENT)
+    # Render via Poppler, including other apps' annotations
+    page.render(cairo_ctx)
     
     return surface
 
