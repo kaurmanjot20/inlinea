@@ -13,6 +13,7 @@ from inlinea.document import working_copy
 from inlinea.ui.page_view import PDFPageView
 from inlinea.document.store import AnnotationStore
 from inlinea.ui.password_prompt import PasswordPrompt
+from inlinea.ui.search import DocumentSearch
 
 
 log = logging.getLogger(__name__)
@@ -220,6 +221,7 @@ class PDFView(Gtk.ScrolledWindow):
         self.annotations_loaded = False
         self._annotations_failed = False
         self._password_prompt = None  # shown while the PDF is locked
+        self.search = DocumentSearch(self)
 
         self.sidebar = None
         self.page_tint = 'original'  # display only, never saved to the PDF
@@ -560,6 +562,28 @@ class PDFView(Gtk.ScrolledWindow):
         if self.sidebar:
             self.sidebar.set_page_tint(tint_id)
 
+    def redraw_pages(self):
+        for container in self._active_containers.values():
+            if container.page_view:
+                container.page_view.drawing_area.queue_draw()
+
+    def show_area(self, page_num, rect):
+        """Scroll so that (x, y, width, height) on a page is in view."""
+        if page_num not in self.page_order:
+            return
+        index = self.page_order.index(page_num)
+        x, y, w, h = rect
+        vadj = self.vadjustment
+        vadj.set_value(self._page_offsets[index] + (y + h / 2) * self.scale
+                       - vadj.get_page_size() / 2)
+        # Pages are centred, so measure sideways from the page itself
+        container = self._active_containers[page_num]
+        found, bounds = container.compute_bounds(self.overlay)
+        hadj = self.get_hadjustment()
+        if found and hadj.get_upper() > hadj.get_page_size():
+            hadj.set_value(bounds.get_x() + (x + w / 2) * self.scale
+                           - hadj.get_page_size() / 2)
+
     def reload_page(self, page_index: int):
         if page_index in self._active_containers:
             self._active_containers[page_index].drawing_area.queue_draw()
@@ -832,6 +856,7 @@ class PDFView(Gtk.ScrolledWindow):
         self._visible_range = (0, 0)
         self._process_lazy_load()
         self._suppress_scroll = False
+        self.search.refresh()
         if self.store.on_dirty_changed:
             GLib.idle_add(self.store.on_dirty_changed, self.store.is_dirty)
         self.emit('page-changed', self.current_page_index)
@@ -1072,6 +1097,8 @@ class PDFView(Gtk.ScrolledWindow):
         self._visible_range = (0, 0)
         self._process_lazy_load()
         self._suppress_scroll = False
+
+        self.search.refresh()  # page numbers changed
 
         if self.sidebar and self.document:
             self.sidebar.load_document(self.document, uri)

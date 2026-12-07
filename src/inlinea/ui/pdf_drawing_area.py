@@ -514,6 +514,20 @@ class PDFDrawingArea(Gtk.DrawingArea):
         paint_tint(c, colour, width * scale, height * scale, scale,
                    photo_rects(self.uri, self.page_index))
 
+    def _draw_search_matches(self, c):
+        view = self.get_ancestor(Gtk.ScrolledWindow)  # the PDFView
+        search = getattr(view, 'search', None)
+        if not search:
+            return
+        scale = self.context.scale
+        for i, (x, y, w, h) in enumerate(search.matches.get(self.page_index, ())):
+            if search.current == (self.page_index, i):
+                c.set_source_rgba(1.0, 0.55, 0.0, 0.6)  # orange
+            else:
+                c.set_source_rgba(1.0, 0.9, 0.0, 0.35)
+            c.rectangle(x * scale, y * scale, w * scale, h * scale)
+            c.fill()
+
     def on_draw(self, area, c, width, height):
         # 1. Draw Cached Surface (with temp scaling if outdated)
         if self.surface is not None:
@@ -611,6 +625,8 @@ class PDFDrawingArea(Gtk.DrawingArea):
                 c.rectangle(rect.x, rect.y, rect.width, rect.height)
                 
             c.fill()
+
+        self._draw_search_matches(c)
 
         # Draw Active Hovered Link
         if self.hovered_link:

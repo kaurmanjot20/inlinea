@@ -4,7 +4,7 @@ import os
 import gi
 gi.require_version('Gtk', '4.0')
 gi.require_version('Adw', '1')
-from gi.repository import Gtk, Adw, Gio, GLib
+from gi.repository import Gtk, Gdk, Adw, Gio, GLib
 
 from inlinea.ui.pdf_view import PDFView, SaveBlocked
 from inlinea.ui.empty_view import EmptyView
@@ -86,6 +86,7 @@ class InlineaWindow(Adw.ApplicationWindow):
         self.tab_bar.set_autohide(False)
         self.tab_bar.set_expand_tabs(False)
         self.toolbar_view.add_top_bar(self.tab_bar)
+        self.toolbar_view.add_top_bar(self.build_search_bar())
         
         self.split_view = Adw.OverlaySplitView()
         self.split_view.set_vexpand(True)
@@ -129,6 +130,92 @@ class InlineaWindow(Adw.ApplicationWindow):
         self.setup_actions()
         if add_initial_tab:
             self.add_empty_tab()
+
+    # ========== SEARCH ==========
+
+    def build_search_bar(self):
+        box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        self.search_entry = Gtk.SearchEntry()
+        self.search_entry.set_size_request(280, -1)
+        self.search_count = Gtk.Label()
+        self.search_count.add_css_class("numeric")
+        self.search_count.set_width_chars(12)
+
+        buttons = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
+        buttons.add_css_class("linked")
+        for icon, tooltip, step in (("go-up-symbolic", "Previous match (Shift+Enter)", -1),
+                                    ("go-down-symbolic", "Next match (Enter)", 1)):
+            button = Gtk.Button(icon_name=icon, tooltip_text=tooltip)
+            button.connect("clicked", lambda _b, s=step: self._search_step(s))
+            buttons.append(button)
+
+        for widget in (self.search_entry, self.search_count, buttons):
+            box.append(widget)
+
+        self.search_bar = Gtk.SearchBar(show_close_button=True)
+        self.search_bar.set_child(box)
+        self.search_bar.connect_entry(self.search_entry)
+        self.search_bar.connect("notify::search-mode-enabled", self._on_search_mode_changed)
+        self.search_entry.connect("search-changed", lambda _e: self._run_search())
+        self.search_entry.connect("activate", lambda _e: self._search_step(1))
+        self.search_entry.connect("next-match", lambda _e: self._search_step(1))
+        self.search_entry.connect("previous-match", lambda _e: self._search_step(-1))
+        self.search_entry.connect("stop-search", lambda _e: self.search_bar.set_search_mode(False))
+
+        keys = Gtk.EventControllerKey()
+        keys.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+        keys.connect("key-pressed", self._on_search_key)
+        self.search_entry.add_controller(keys)
+        return self.search_bar
+
+    def _on_search_key(self, _controller, keyval, _keycode, state):
+        if keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter) and state & Gdk.ModifierType.SHIFT_MASK:
+            self._search_step(-1)
+            return True
+        return False
+
+    def on_find(self, action, param):
+        view = self.get_active_page()
+        if not isinstance(view, PDFView) or not view.document:
+            return
+        self.search_bar.set_search_mode(True)
+        self.search_entry.grab_focus()
+        self.search_entry.select_region(0, -1)
+        self._run_search()
+
+    def _run_search(self):
+        view = self.get_active_page()
+        if not self.search_bar.get_search_mode() or not isinstance(view, PDFView):
+            return
+        view.search.on_changed = lambda: self._show_search_status(view)
+        if view.search.query != self.search_entry.get_text():
+            view.search.start(self.search_entry.get_text())
+        self._show_search_status(view)
+
+    def _search_step(self, step):
+        view = self.get_active_page()
+        if not isinstance(view, PDFView):
+            return
+        if view.search.query != self.search_entry.get_text():
+            self._run_search()  # Enter pressed before the search began
+        else:
+            view.search.move(step)
+
+    def _show_search_status(self, view):
+        if view is self.get_active_page():
+            self.search_count.set_text(view.search.status())
+
+    def _on_search_mode_changed(self, bar, _param):
+        if bar.get_search_mode():
+            return
+        for i in range(self.tab_view.get_n_pages()):
+            view = self.tab_view.get_nth_page(i).get_child()
+            if isinstance(view, PDFView):
+                view.search.clear()
+        self.search_count.set_text("")
+        view = self.get_active_page()
+        if view:
+            view.grab_focus()
 
     def setup_actions(self):
         # Window-wide view state: the toolbar toggles look the same on every tab.
@@ -192,6 +279,11 @@ class InlineaWindow(Adw.ApplicationWindow):
         app.set_accels_for_action("win.save_as", ["<Ctrl><Shift>s"])
         app.set_accels_for_action("win.deselect", ["Escape"])
 
+        action_find = Gio.SimpleAction.new("find", None)
+        action_find.connect("activate", self.on_find)
+        self.add_action(action_find)
+        app.set_accels_for_action("win.find", ["<Ctrl>f"])
+
         action_deselect = Gio.SimpleAction.new("deselect", None)
         action_deselect.connect("activate", self.on_deselect)
         self.add_action(action_deselect)
@@ -254,6 +346,10 @@ class InlineaWindow(Adw.ApplicationWindow):
         self.add_action(action_view_continuous)
 
     def on_deselect(self, action, param):
+        # Escape is a window shortcut, so it reaches here before the search bar
+        if self.search_bar.get_search_mode():
+            self.search_bar.set_search_mode(False)
+            return
         page = self.get_active_page()
         if page:
             if hasattr(page, 'handle_escape'):
@@ -889,6 +985,7 @@ class InlineaWindow(Adw.ApplicationWindow):
         action.set_state(GLib.Variant.new_boolean(show))
 
     def on_tab_changed(self, tab_view, param):
+        self.search_bar.set_search_mode(False)  # it belonged to the last tab
         SessionManager.get().schedule_save()
         page = self.tab_view.get_selected_page()
         
