@@ -20,7 +20,8 @@ def export_flattened_pdf(original_pdf_path, annotation_store, output_path, page_
         if os.path.realpath(output_path) == os.path.realpath(original_pdf_path):
             raise ValueError("Export can't overwrite the file it reads from")
 
-        uri = f"file://{original_pdf_path}"
+        # Encodes characters such as # and % that a URI gives other meanings
+        uri = Gio.File.new_for_path(original_pdf_path).get_uri()
         document = Poppler.Document.new_from_file(uri, None)
         n_pages = document.get_n_pages()
 
