@@ -80,6 +80,7 @@ class AnnotationStore:
         self._in_file = {}
         self._dirty_before_add = {}
         self._is_dirty: bool = False
+        self.read_only = False  # the PDF does not allow annotating
         self.on_dirty_changed = None  # Callback function(is_dirty: bool)
 
         # Shared Default Colors for new annotations
@@ -144,6 +145,8 @@ class AnnotationStore:
     # ========== CRUD ==========
 
     def add(self, annotation: Annotation):
+        if self.read_only:
+            return
         self._dirty_before_add[annotation.id] = self.is_dirty
         self.annotations.append(annotation)
         self.is_dirty = True
@@ -154,6 +157,8 @@ class AnnotationStore:
         return [a for a in self.annotations if a.page_index == page_index]
 
     def remove(self, annotation_id: str):
+        if self.read_only:
+            return
         removed = None
         new_list = []
         for a in self.annotations:

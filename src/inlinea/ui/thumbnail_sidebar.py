@@ -44,6 +44,8 @@ class ThumbnailSidebar(Gtk.Box):
         self._thumbs = {}  # by page number, including deleted pages
         self._item_boxes = []  # to show or hide their delete buttons
         self._reorder_enabled = False
+        self._reorder_wanted = False  # the window-wide toggle
+        self._pages_allowed = True
         self.can_insert = lambda: False  # set by the window
         self.page_tint = 'original'
 
@@ -144,6 +146,8 @@ class ThumbnailSidebar(Gtk.Box):
 
     def set_reorder_enabled(self, enabled):
         """Enable or disable drag-and-drop page reordering."""
+        self._reorder_wanted = enabled
+        enabled = enabled and self._pages_allowed
         self._reorder_enabled = enabled
         self.reorder_bar.set_visible(enabled)
         for box in self._item_boxes:
@@ -162,6 +166,11 @@ class ThumbnailSidebar(Gtk.Box):
                 self._drag_source_box.remove_css_class('thumbnail-dragging')
                 self._drag_source_box = None
             self._clear_insert_indicator()
+
+    def set_pages_allowed(self, allowed):
+        """Hide the page editing controls if the PDF forbids page changes."""
+        self._pages_allowed = allowed
+        self.set_reorder_enabled(self._reorder_wanted)
 
     def set_order(self, order):
         """Show the pages in `order` (original page numbers) without emitting signals.

@@ -10,6 +10,7 @@ from inlinea.document.loading import load_document, needs_password
 from inlinea.document import passwords
 from inlinea.document.engine import invalidate_document
 from inlinea.document import working_copy
+from inlinea.document.protection import Permissions, read_permissions
 from inlinea.ui.page_view import PDFPageView
 from inlinea.document.store import AnnotationStore
 from inlinea.ui.password_prompt import PasswordPrompt
@@ -149,6 +150,7 @@ class PDFView(Gtk.ScrolledWindow):
         self.render_path = file.get_path()
         self.document = None
         self.store = AnnotationStore()
+        self.permissions = Permissions()  # read when the file is loaded
         self.scale = 1.0
         self.min_scale = 0.1
         self.max_scale = 4.0
@@ -286,6 +288,11 @@ class PDFView(Gtk.ScrolledWindow):
 
             if not self.document:
                 raise Exception("Failed to load PDF via Poppler")
+
+            self.permissions = read_permissions(self.render_path)
+            self.store.read_only = not self.permissions.annotate
+            if not self.permissions.annotate:
+                self.tool_name = None  # chosen before the file was read
 
             self._n_pages = self.document.get_n_pages()
 
@@ -529,6 +536,9 @@ class PDFView(Gtk.ScrolledWindow):
         return iter(self._active_containers.values())
 
     def set_tool(self, tool_name):
+        # Tools are chosen window-wide, so ignore them where not allowed
+        if not self.permissions.annotate:
+            tool_name = None
         self.tool_name = tool_name
         for container in self._active_containers.values():
             container.activate_tool(tool_name)
@@ -832,6 +842,8 @@ class PDFView(Gtk.ScrolledWindow):
 
         Returns the new undo entry, or None if nothing was recorded.
         """
+        if not self.permissions.pages:
+            return None
         new_order, deleted = list(new_order), list(deleted)
         if new_order == self.page_order and deleted == self.deleted_pages:
             return None
@@ -899,7 +911,8 @@ class PDFView(Gtk.ScrolledWindow):
     # ========== ADD / DELETE PAGES ==========
 
     def can_edit_pages(self):
-        return bool(self.document and self.page_slots and self.annotations_loaded)
+        return bool(self.permissions.pages and self.document and self.page_slots
+                    and self.annotations_loaded)
 
     def page_size_for(self, position):
         """New pages match the previous page, or the next one at the start."""

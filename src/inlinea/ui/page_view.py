@@ -231,7 +231,10 @@ class PDFPageView(Gtk.Overlay):
             return
 
         self.popover.popdown()
-        hit_ann = self.store.find_annotation_at(self.page_number, x/self.scale, y/self.scale)
+        # Moving, editing and deleting all start by selecting an annotation
+        hit_ann = None
+        if not self.store.read_only:
+            hit_ann = self.store.find_annotation_at(self.page_number, x/self.scale, y/self.scale)
         
         if hit_ann:
             prev_selected = self.drawing_area.selected_annotation
@@ -446,6 +449,8 @@ class PDFPageView(Gtk.Overlay):
         btn_text = Gtk.Button(icon_name="insert-text-symbolic")
         btn_text.connect("clicked", self.on_text_clicked)
         
+        self._annotate_buttons = (btn_highlight, btn_underline, btn_text)
+
         box.append(btn_copy)
         box.append(btn_highlight)
         box.append(btn_underline)
@@ -600,6 +605,9 @@ class PDFPageView(Gtk.Overlay):
         rect.width = int(max_x - min_x)
         rect.height = int(max_y - min_y)
         
+        for button in self._annotate_buttons:
+            button.set_sensitive(not self.store.read_only)
+
         self.popover.set_pointing_to(rect)
         self.popover.popup()
 
@@ -629,7 +637,7 @@ class PDFPageView(Gtk.Overlay):
     def annotate_selection(self, type):
         """Annotate the current text selection, if any. Returns True if done."""
         region = self.drawing_area.selected_region
-        if not region or region.num_rectangles() == 0:
+        if self.store.read_only or not region or region.num_rectangles() == 0:
             return False
         self.popover.popdown()
         self.create_annotation_from_selection(type)

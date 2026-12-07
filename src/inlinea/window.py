@@ -690,6 +690,9 @@ class InlineaWindow(Adw.ApplicationWindow):
         # document-loaded is connected by _on_page_attached, during append()
 
         self.tab_view.set_selected_page(page)
+        # A locked file is explained once unlocked (on_pdf_document_loaded)
+        if pdf_view.document:
+            self._explain_restrictions(pdf_view)
         SessionManager.get().schedule_save()
 
     @staticmethod
@@ -715,6 +718,7 @@ class InlineaWindow(Adw.ApplicationWindow):
                         lambda _s, page, v=view: v.request_delete_page(page))
         sidebar.connect('restore-page-requested',
                         lambda _s, page, v=view: v.restore_page(page))
+        sidebar.set_pages_allowed(view.permissions.pages)
         sidebar.set_reorder_enabled(self.action_reorder.get_state().get_boolean())
         sidebar.set_page_tint(view.page_tint)
         view.sidebar = sidebar
@@ -733,6 +737,33 @@ class InlineaWindow(Adw.ApplicationWindow):
             self.split_view.set_sidebar(view.sidebar)
             self.split_view.set_show_sidebar(self._sidebar_wanted)
             self._apply_global_view_state(view)
+            self._apply_permissions(view)
+            self._explain_restrictions(view)
+
+    def _apply_permissions(self, view):
+        """Enable only what the current tab's PDF allows (None: everything)."""
+        annotate = view.permissions.annotate if view else True
+        for button, label in ((self.btn_highlight, "Highlight"),
+                              (self.btn_underline, "Underline"),
+                              (self.btn_text, "Add Text"),
+                              (self.btn_area, "Area Highlight")):
+            if not annotate and button.get_active():
+                self.update_ribbon_tool_state(None)
+            button.set_sensitive(annotate)
+            button.set_tooltip_text(
+                label if annotate else "This PDF doesn't allow annotating")
+        self.action_reorder.set_enabled(view.permissions.pages if view else True)
+
+    def _explain_restrictions(self, view):
+        blocked = []
+        if not view.permissions.annotate:
+            blocked.append("annotating")
+        if not view.permissions.pages:
+            blocked.append("changing its pages")
+        if blocked:
+            toast = Adw.Toast.new(f"This PDF doesn't allow {' or '.join(blocked)}")
+            toast.set_timeout(6)
+            self.toast_overlay.add_toast(toast)
 
     def _deferred_sidebar_load(self, view):
         if view.get_parent() and hasattr(view, 'sidebar') and view.sidebar and view.document:
@@ -988,6 +1019,8 @@ class InlineaWindow(Adw.ApplicationWindow):
         self.search_bar.set_search_mode(False)  # it belonged to the last tab
         SessionManager.get().schedule_save()
         page = self.tab_view.get_selected_page()
+        selected = page.get_child() if page else None
+        self._apply_permissions(selected if isinstance(selected, PDFView) else None)
         
         if hasattr(self, 'current_view_signals') and self.current_view_signals:
             old_view, handler_ids = self.current_view_signals
