@@ -54,6 +54,7 @@ class InlineaWindow(Adw.ApplicationWindow):
         self.header_left_box.append(self.tool_box)
         self.header_bar.pack_start(self.header_left_box)
 
+        self.build_search_bar()
         self.view_box = self.build_viewbox()
         self.zoom_box = self.build_zoombox()
         self.header_right_box = Gtk.Box(
@@ -61,6 +62,7 @@ class InlineaWindow(Adw.ApplicationWindow):
         )
         self.header_right_box.append(self.view_box)
         self.header_right_box.append(self.zoom_box)
+        self.header_right_box.append(self.build_search_button())
         self.header_bar.pack_end(self.header_right_box)
 
 
@@ -86,7 +88,7 @@ class InlineaWindow(Adw.ApplicationWindow):
         self.tab_bar.set_autohide(False)
         self.tab_bar.set_expand_tabs(False)
         self.toolbar_view.add_top_bar(self.tab_bar)
-        self.toolbar_view.add_top_bar(self.build_search_bar())
+        self.toolbar_view.add_top_bar(self.search_bar)
         
         self.split_view = Adw.OverlaySplitView()
         self.split_view.set_vexpand(True)
@@ -173,6 +175,25 @@ class InlineaWindow(Adw.ApplicationWindow):
             self._search_step(-1)
             return True
         return False
+
+    def build_search_button(self):
+        self.btn_search = Gtk.ToggleButton(icon_name="system-search-symbolic")
+        self.btn_search.set_tooltip_text("Find (Ctrl+F)")
+        self.btn_search.connect("toggled", self._on_search_button_toggled)
+        self.search_bar.connect(
+            "notify::search-mode-enabled",
+            lambda bar, _p: self.btn_search.set_active(bar.get_search_mode()))
+        return self.btn_search
+
+    def _on_search_button_toggled(self, btn):
+        if btn.get_active() == self.search_bar.get_search_mode():
+            return
+        if btn.get_active():
+            self.on_find(None, None)
+            # No document open: nothing to search, so don't stay pressed
+            btn.set_active(self.search_bar.get_search_mode())
+        else:
+            self.search_bar.set_search_mode(False)
 
     def on_find(self, action, param):
         view = self.get_active_page()
