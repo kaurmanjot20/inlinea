@@ -14,7 +14,8 @@ class ThumbnailInsertGap:
     visible area and the button is hidden when the list scrolls.
     """
 
-    SIZE = 24
+    SIZE = 28
+    LINE = 4  # thick enough to see, and to click
 
     def __init__(self, sidebar, overlay):
         self.sidebar = sidebar
@@ -23,7 +24,10 @@ class ThumbnailInsertGap:
 
         self.line = Gtk.Box()
         self.line.add_css_class('insert-page-line')
-        self.line.set_can_target(False)
+        self.line.set_cursor(Gdk.Cursor.new_from_name('pointer'))
+        click = Gtk.GestureClick()
+        click.connect('released', lambda *_args: self._on_clicked(None))
+        self.line.add_controller(click)
 
         self.button = Gtk.Button(icon_name="list-add-symbolic")
         self.button.set_tooltip_text("Insert page here")
@@ -89,11 +93,11 @@ class ThumbnailInsertGap:
                         continue
                     edge = left + after * width
                     distance = abs(x - edge)
-                    line = (edge - 1, top, 2, height)
+                    line = (edge - self.LINE / 2, top, self.LINE, height)
                 else:
                     edge = top + after * height
                     distance = abs(y - edge)
-                    line = (left, edge - 1, width, 2)
+                    line = (left, edge - self.LINE / 2, width, self.LINE)
                 if distance <= HIT_DISTANCE and (best is None or distance < best[0]):
                     best = (distance, position + after, *line)
         return best[1:] if best else None

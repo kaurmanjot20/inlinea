@@ -137,10 +137,15 @@
 
 .insert-page-line {
     background-color: @accent_bg_color;
-    border-radius: 1px;
+    border-radius: 2px;
 }
 
-.thumb-insert,
+.thumb-insert {
+    min-width: 28px;
+    min-height: 28px;
+    padding: 0;
+}
+
 .thumb-delete {
     min-width: 24px;
     min-height: 24px;
