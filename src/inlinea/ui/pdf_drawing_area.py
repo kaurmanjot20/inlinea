@@ -51,6 +51,10 @@ class PDFDrawingArea(Gtk.DrawingArea):
 
         # Where the pointer is while a pasted image is waiting to be placed
         self.ghost = None
+        # An image from another page being dragged over this one: (image, centre in pixels)
+        self.carried = None
+        self._carry_target = None  # the page an image being dragged would land on
+        self._carried_away = None  # the image being dragged off this page
         
         self.editing_mode = False
         self.cursor_position = 0
@@ -260,6 +264,59 @@ class PDFDrawingArea(Gtk.DrawingArea):
         self._old_rotation = ann.rotation
         cursor = {None: 'move', 'rot': 'grabbing'}.get(name, f'{name}-resize')
         self.set_cursor(Gdk.Cursor.new_from_name(cursor, None))
+        return True
+
+    def _page_under(self, x, y):
+        """(page view, x, y on it) for the page, other than this one, that
+        a point of this page's widget lies over, or None."""
+        view = self.get_ancestor(Gtk.ScrolledWindow)  # the PDFView
+        for container in getattr(view, '_active_containers', {}).values():
+            page = container.page_view
+            if page is None or page.drawing_area is self:
+                continue
+            point = self.translate_coordinates(page.drawing_area, x, y)
+            if point and 0 <= point[0] <= page.drawing_area.get_width() \
+                    and 0 <= point[1] <= page.drawing_area.get_height():
+                return page, point[0], point[1]
+        return None
+
+    def _carry_over_pages(self):
+        """While an image is dragged, show it on whichever other page its
+        centre is over (this page can't draw outside itself)."""
+        ann = self.selected_annotation
+        scale = self.context.scale
+        x, y, w, h = ann.rects[0]
+        target = self._page_under((x + w / 2) * scale, (y + h / 2) * scale)
+
+        previous = self._carry_target
+        if previous is not None and (target is None or previous[0] is not target[0]):
+            previous[0].drawing_area.carried = None
+            previous[0].drawing_area.queue_draw()
+        self._carry_target = target
+        self._carried_away = ann if target else None
+        if target:
+            page, px, py = target
+            page.drawing_area.carried = (ann, (px, py))
+            page.drawing_area.queue_draw()
+
+    def _finish_carry(self, ann):
+        """Drop the dragged image on the other page. True if it moved there."""
+        page, px, py = self._carry_target
+        area = page.drawing_area
+        area.carried = None
+        page_w, page_h = page.page.get_size()
+        w, h = ann.rects[0][2:]
+        left = min(max(px / page.scale - w / 2, 0), max(page_w - w, 0))
+        top = min(max(py / page.scale - h / 2, 0), max(page_h - h, 0))
+        # Back where it was on this page, as the undo step restores it
+        ann.rects = list(self._old_rects)
+        moved = self.store.move_to_page(ann, page.page_number, [(left, top, w, h)])
+        if moved is None:
+            return False
+        self.selected_annotation = None
+        area.selected_annotation = moved
+        area.queue_draw()
+        area.grab_focus()
         return True
 
     def _image_drag_update(self, cur_x, cur_y):
@@ -497,6 +554,8 @@ class PDFDrawingArea(Gtk.DrawingArea):
                 new_rects.append((r[0] + dx, r[1] + dy, r[2], r[3]))
 
             self.selected_annotation.rects = new_rects
+            if self.selected_annotation.type == 'image':
+                self._carry_over_pages()
             self.queue_draw()
             return
 
@@ -594,6 +653,25 @@ class PDFDrawingArea(Gtk.DrawingArea):
         self.queue_draw()
 
     def handle_drag_end(self, offset_x, offset_y):
+        carry, self._carry_target = self._carry_target, None
+        self._carried_away = None
+        if carry is not None:
+            carry[0].drawing_area.carried = None
+            carry[0].drawing_area.queue_draw()
+            ann = self.selected_annotation
+            self._carry_target = carry
+            if (self._resizing_handle == 'move' and ann is not None and ann.type == 'image'
+                    and self._old_rects and self._finish_carry(ann)):
+                self._carry_target = None
+                self._old_rects = None
+                self._old_rotation = None
+                self._resizing_handle = None
+                self._resize_start_pos = None
+                self.set_cursor(None)
+                self.queue_draw()
+                return
+            self._carry_target = None
+
         if self._resizing_handle and self.selected_annotation and self._old_rects:
             # Only record if something actually changed
             if self.selected_annotation.rects != self._old_rects:
@@ -734,7 +812,8 @@ class PDFDrawingArea(Gtk.DrawingArea):
                     self.draw_text_annotation(c, ann)
 
                 elif ann.type == 'image':
-                    image_render.draw_image(c, ann)
+                    if ann is not self._carried_away:
+                        image_render.draw_image(c, ann)
 
                 elif ann.type == 'square':
                      # Moved to highlight_anns for MULTIPLY blend mode
@@ -772,7 +851,7 @@ class PDFDrawingArea(Gtk.DrawingArea):
                 c.stroke()
 
         #  Draw Annotation Selection (Active)
-        if self.selected_annotation:
+        if self.selected_annotation and self.selected_annotation is not self._carried_away:
             self.draw_annotation_selection(c, self.selected_annotation)
             
         self._draw_pending_image(c)
@@ -785,16 +864,21 @@ class PDFDrawingArea(Gtk.DrawingArea):
             c.fill()
 
     def _draw_pending_image(self, c):
-        """A pasted image, half see-through, held by the pointer until it is placed."""
+        """An image held by the pointer: a pasted one waiting to be placed (half
+        see-through), or one being dragged here from another page."""
         pending = self._pending_image()
-        if pending is None or self.ghost is None:
+        if pending is not None and self.ghost is not None:
+            held, spot, alpha = pending, self.ghost, 0.55
+        elif self.carried is not None:
+            (held, spot), alpha = self.carried, 0.9
+        else:
             return
         scale = self.context.scale
-        centre = (self.ghost[0] / scale, self.ghost[1] / scale)
+        centre = (spot[0] / scale, spot[1] / scale)
         c.save()
         c.scale(scale, scale)
-        image_render.draw_image(c, pending, alpha=0.55, centre=centre)
-        w, h = pending.rects[0][2:]
+        image_render.draw_image(c, held, alpha=alpha, centre=centre)
+        w, h = held.rects[0][2:]
         c.set_source_rgba(0.2, 0.6, 1.0, 0.8)
         c.set_line_width(1 / scale)
         c.set_dash([4 / scale, 4 / scale], 0)

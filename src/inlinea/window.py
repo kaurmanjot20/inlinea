@@ -640,6 +640,11 @@ class InlineaWindow(Adw.ApplicationWindow):
         if op in ('text', 'style'):
             fit_text_box(ann)
         view.reload_page(ann.page_index)
+        if op == 'transfer':
+            # The picture changed pages, so the selection may be on a copy that is gone
+            for container in view._active_containers.values():
+                container.drawing_area.selected_annotation = None
+            view.redraw_pages()
         if op == 'text':
             container = view._active_containers.get(ann.page_index)
             if container and container.page_view:

@@ -1,5 +1,5 @@
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import List, Optional, Tuple
 
 
@@ -183,6 +183,22 @@ class AnnotationStore:
         self._redo_stack.clear()
         self.is_dirty = True
 
+    def move_to_page(self, ann: Annotation, page_index: int, rects) -> Optional[Annotation]:
+        """Put an annotation on another page. It becomes a new annotation, so a
+        save removes the old one from its page and adds this one to the new page."""
+        if self.read_only or ann not in self.annotations:
+            return None
+        moved = replace(ann, id=str(uuid.uuid4()), page_index=page_index, rects=list(rects),
+                        pdf_id="", pdf_xref=0, pdf_info=None, original=None)
+        self._swap(ann, moved)
+        self._undo_stack.append(('transfer', ann, moved))
+        self._redo_stack.clear()
+        self.is_dirty = True
+        return moved
+
+    def _swap(self, old: Annotation, new: Annotation):
+        self.annotations = [new if a is old else a for a in self.annotations]
+
     def record_rotation(self, annotation_id: str, old_rotation: float):
         self._undo_stack.append(('rotate', annotation_id, old_rotation))
         self._redo_stack.clear()
@@ -290,6 +306,12 @@ class AnnotationStore:
                     self._redo_stack.append(('modify', annotation_id, current_rects))
                     self.is_dirty = True
                     return (op, ann)
+        elif op == 'transfer':
+            old, moved = entry[1], entry[2]
+            self._swap(moved, old)
+            self._redo_stack.append(entry)
+            self.is_dirty = True
+            return (op, old)
         elif op == 'rotate':
             annotation_id, old_rotation = entry[1], entry[2]
             for ann in self.annotations:
@@ -366,6 +388,12 @@ class AnnotationStore:
                     self._undo_stack.append(('modify', annotation_id, current_rects))
                     self.is_dirty = True
                     return (op, ann)
+        elif op == 'transfer':
+            old, moved = entry[1], entry[2]
+            self._swap(old, moved)
+            self._undo_stack.append(entry)
+            self.is_dirty = True
+            return (op, moved)
         elif op == 'rotate':
             annotation_id, new_rotation = entry[1], entry[2]
             for ann in self.annotations:
