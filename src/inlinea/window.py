@@ -183,6 +183,12 @@ class InlineaWindow(Adw.ApplicationWindow):
         self.search_entry.select_region(0, -1)
         self._run_search()
 
+    def on_annotate_selection(self, action, param, kind):
+        """Ctrl+H / Ctrl+U: highlight or underline the selected text."""
+        view = self.get_active_page()
+        if isinstance(view, PDFView) and view.permissions.annotate:
+            view.annotate_selection(kind)
+
     def _run_search(self):
         view = self.get_active_page()
         if not self.search_bar.get_search_mode() or not isinstance(view, PDFView):
@@ -283,6 +289,13 @@ class InlineaWindow(Adw.ApplicationWindow):
         action_find.connect("activate", self.on_find)
         self.add_action(action_find)
         app.set_accels_for_action("win.find", ["<Ctrl>f"])
+
+        for name, kind, accel in (("highlight_selection", "highlight", "<Ctrl>h"),
+                                  ("underline_selection", "underline", "<Ctrl>u")):
+            action = Gio.SimpleAction.new(name, None)
+            action.connect("activate", self.on_annotate_selection, kind)
+            self.add_action(action)
+            app.set_accels_for_action(f"win.{name}", [accel])
 
         action_deselect = Gio.SimpleAction.new("deselect", None)
         action_deselect.connect("activate", self.on_deselect)
@@ -398,13 +411,13 @@ class InlineaWindow(Adw.ApplicationWindow):
         self.btn_select = btn_select
         
         btn_highlight = Gtk.ToggleButton(icon_name="document-edit-symbolic")
-        btn_highlight.set_tooltip_text("Highlight")
+        btn_highlight.set_tooltip_text("Highlight (Ctrl+H)")
         btn_highlight.set_group(btn_select)
         btn_highlight.connect("toggled", self.on_tool_toggled, "highlight")
         self.btn_highlight = btn_highlight
         
         btn_underline = Gtk.ToggleButton(icon_name="format-text-underline-symbolic")
-        btn_underline.set_tooltip_text("Underline")
+        btn_underline.set_tooltip_text("Underline (Ctrl+U)")
         btn_underline.set_group(btn_select)
         btn_underline.connect("toggled", self.on_tool_toggled, "underline")
         self.btn_underline = btn_underline
@@ -743,8 +756,8 @@ class InlineaWindow(Adw.ApplicationWindow):
     def _apply_permissions(self, view):
         """Enable only what the current tab's PDF allows (None: everything)."""
         annotate = view.permissions.annotate if view else True
-        for button, label in ((self.btn_highlight, "Highlight"),
-                              (self.btn_underline, "Underline"),
+        for button, label in ((self.btn_highlight, "Highlight (Ctrl+H)"),
+                              (self.btn_underline, "Underline (Ctrl+U)"),
                               (self.btn_text, "Add Text"),
                               (self.btn_area, "Area Highlight")):
             if not annotate and button.get_active():
