@@ -555,10 +555,12 @@ class PDFView(Gtk.ScrolledWindow):
 
     # ========== PASTED IMAGES ==========
 
-    def paste_image(self):
-        """Ctrl+V: pick up a picture from the clipboard, if there is one."""
+    def paste_image(self, report_empty=False):
+        """Ctrl+V: pick up a picture from the clipboard, if there is one.
+        With report_empty, say so when there isn't (a button was pressed)."""
         if not self.document:
             return
+        self._report_empty = report_empty
         clipboard = self.get_clipboard()
         if clipboard.get_formats().contain_gtype(Gdk.FileList):
             clipboard.read_value_async(
@@ -580,9 +582,11 @@ class PDFView(Gtk.ScrolledWindow):
         try:
             text = clipboard.read_text_finish(result)
         except GLib.Error:
+            self._nothing_to_paste()
             return
         lines = (text or "").strip().splitlines()
         if not lines:
+            self._nothing_to_paste()
             return
         line = lines[0].strip().strip('"')
         if line.startswith("file://"):
@@ -590,20 +594,31 @@ class PDFView(Gtk.ScrolledWindow):
         elif os.path.isabs(line):
             gfile = Gio.File.new_for_path(line)
         else:
+            self._nothing_to_paste()
             return
+        picture = None
         if gfile.query_exists(None) and images.is_image_file(gfile):
             picture = images.png_from_file(gfile)
-            if picture:
-                self.hold_image(picture)
+        if picture:
+            self.hold_image(picture)
+        else:
+            self._nothing_to_paste()
 
     def _on_clipboard_files(self, clipboard, result):
         try:
             files = clipboard.read_value_finish(result).get_files()
         except GLib.Error:
+            self._nothing_to_paste()
             return
         picture = next((images.png_from_file(f) for f in files if images.is_image_file(f)), None)
         if picture:
             self.hold_image(picture)
+        else:
+            self._nothing_to_paste()
+
+    def _nothing_to_paste(self):
+        if getattr(self, '_report_empty', False) and self.on_image_refused:
+            self.on_image_refused("No image on the clipboard")
 
     def default_image_size(self, pixels, page_number=None):
         """The size in page units to give a new picture: as it would print at

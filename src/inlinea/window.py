@@ -6,6 +6,7 @@ gi.require_version('Gtk', '4.0')
 gi.require_version('Adw', '1')
 from gi.repository import Gtk, Gdk, Adw, Gio, GLib
 
+from inlinea.ui.page_indicator import PageIndicator
 from inlinea.ui.pdf_view import PDFView, SaveBlocked
 from inlinea.ui.empty_view import EmptyView
 from inlinea.ui.thumbnail_sidebar import ThumbnailSidebar
@@ -44,6 +45,7 @@ class InlineaWindow(Adw.ApplicationWindow):
         self.header_bar = Adw.HeaderBar()
         self.toolbar_view.add_top_bar(self.header_bar)
         
+        self.build_search_bar()
         self.file_box = self.build_filebox()
         self.tool_box = self.build_toolbox()
         
@@ -54,7 +56,6 @@ class InlineaWindow(Adw.ApplicationWindow):
         self.header_left_box.append(self.tool_box)
         self.header_bar.pack_start(self.header_left_box)
 
-        self.build_search_bar()
         self.view_box = self.build_viewbox()
         self.zoom_box = self.build_zoombox()
         self.header_right_box = Gtk.Box(
@@ -62,19 +63,18 @@ class InlineaWindow(Adw.ApplicationWindow):
         )
         self.header_right_box.append(self.view_box)
         self.header_right_box.append(self.zoom_box)
-        self.header_right_box.append(self.build_search_button())
         self.header_bar.pack_end(self.header_right_box)
 
 
         title_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
         
-        self.page_label = Gtk.Label(label="Page 0 / 0")
-        self.page_label.set_css_classes(["numeric"])
+        self.page_indicator = PageIndicator()
+        self.page_indicator.connect("page-requested", self._on_page_requested)
         
         self.zoom_label = Gtk.Label(label="100%")
         self.zoom_label.set_css_classes(["numeric"])
         
-        title_box.append(self.page_label)
+        title_box.append(self.page_indicator)
         self.header_separator = Gtk.Separator(orientation=Gtk.Orientation.VERTICAL)
         title_box.append(self.header_separator)
         title_box.append(self.zoom_label)
@@ -212,11 +212,14 @@ class InlineaWindow(Adw.ApplicationWindow):
                     or (shift and keyval in (Gdk.KEY_Insert, Gdk.KEY_KP_Insert)))
         if not is_paste:
             return False
+        return self._paste_image()
+
+    def _paste_image(self, report_empty=False):
         view = self.get_active_page()
         if not isinstance(view, PDFView):
             return False
         view.on_image_refused = lambda text: self.toast_overlay.add_toast(Adw.Toast.new(text))
-        view.paste_image()
+        view.paste_image(report_empty)
         return True
 
     def on_annotate_selection(self, action, param, kind):
@@ -481,7 +484,13 @@ class InlineaWindow(Adw.ApplicationWindow):
         box_tools.append(btn_underline)
         box_tools.append(btn_text)
         box_tools.append(btn_area)
-        
+
+        self.btn_paste = Gtk.Button(icon_name="edit-paste-symbolic")
+        self.btn_paste.set_tooltip_text("Paste image (Ctrl+V)")
+        self.btn_paste.connect("clicked", lambda _b: self._paste_image(report_empty=True))
+        box_tools.append(self.btn_paste)
+        box_tools.append(self.build_search_button())
+
         return box_tools
 
     def build_filebox(self):
@@ -812,6 +821,9 @@ class InlineaWindow(Adw.ApplicationWindow):
             button.set_sensitive(annotate)
             button.set_tooltip_text(
                 label if annotate else "This PDF doesn't allow annotating")
+        self.btn_paste.set_sensitive(annotate)
+        self.btn_paste.set_tooltip_text(
+            "Paste image (Ctrl+V)" if annotate else "This PDF doesn't allow annotating")
         self.action_reorder.set_enabled(view.permissions.pages if view else True)
 
     def _explain_restrictions(self, view):
@@ -1096,7 +1108,7 @@ class InlineaWindow(Adw.ApplicationWindow):
             
             self.action_toggle_sidebar.set_enabled(False)
                  
-            self.page_label.set_text("")
+            self.page_indicator.clear()
             self.zoom_label.set_text("")
             self.header_separator.set_visible(False)
             return
@@ -1134,7 +1146,7 @@ class InlineaWindow(Adw.ApplicationWindow):
             self.split_view.set_show_sidebar(False)
             self.action_toggle_sidebar.set_enabled(False)
             
-            self.page_label.set_text("")
+            self.page_indicator.clear()
             self.zoom_label.set_text("")
             self.header_separator.set_visible(False)
 
@@ -1150,13 +1162,21 @@ class InlineaWindow(Adw.ApplicationWindow):
         if active_page and active_page.get_child() == view:
             self.update_header_info(view)
             
+    def _on_page_requested(self, _indicator, page_number):
+        view = self.get_active_page()
+        if not isinstance(view, PDFView) or not view.document:
+            return
+        view.scroll_to_page(page_number - 1)
+        self.on_view_page_changed(view, view.current_page_index)
+        view.grab_focus()
+
     def update_header_info(self, view):
         n_pages = len(view.page_slots) if hasattr(view, 'page_slots') else 0
         if n_pages > 0:
-            self.page_label.set_text(f"Page {view.current_page_index + 1} / {n_pages}")
+            self.page_indicator.set_pages(view.current_page_index + 1, n_pages)
             self.zoom_label.set_text(f"{int(view.scale * 100)}%")
         else:
-            self.page_label.set_text("Loading...")
+            self.page_indicator.set_message("Loading...")
             self.zoom_label.set_text("")
 
     def on_view_dual_toggled(self, action, value):
