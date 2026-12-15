@@ -12,33 +12,44 @@ Inlinea is meant to be fast, minimal and just work - open a PDF, highlight stuff
 
 ## What it does
 
-- **Draggable tabs**   
- pull a tab out into its own window, drag it back to merge. Browser-style.
-- **Session restore**   
-remembers every open file, scroll position, zoom level, and active tab across restarts.
-- **Crash recovery**   
-detects unclean shutdowns and brings back your full workspace on relaunch.
-- **Native PDF annotations**   
-highlights, underlines, text notes, area selections. Saved as standard PDF markup, no sidecar files.
-- **Quick markup**   
-select some text and press Ctrl+H to highlight it or Ctrl+U to underline it, no need to pick a tool first.
-- **Images**   
-paste a screenshot or a copied image file with Ctrl+V and the picture follows your cursor until you click the spot you want. The Add image button also lists your latest screenshots, or you can browse for a file, and image files can be dropped straight onto a page. Resize from the corners, turn it with the handle above it, and drag it onto another page. Images are stored inside the PDF, so you can still resize or turn them after reopening. The clipboard list only shows what is on the clipboard right now, not a clipboard manager's history.
-- **Search**   
-Ctrl+F or the magnifier button finds text in the whole document. Enter jumps to the next match, Shift+Enter to the previous one.
-- **Jump to page**   
-click the page number in the header, type a new one, press Enter or click away.
-- **Flattened export**   
-burns annotations into the page layout for sharing with anyone, regardless of their reader.
-- **Text formatting**   
-  - bold
-  - italic
-  - underline
-  - font picker on text annotations. Full undo/redo for everything.
-- **Virtual scroll**   
-pages load and unload as you scroll. 500-page PDFs stay snappy.
-- **Focal-point zoom**   
-Ctrl+Scroll and pinch zoom into where your cursor is, not the center of the screen.
+<table>
+  <tr>
+    <td valign="top"><b>Draggable tabs</b><br>
+    pull a tab out into its own window, drag it back to merge. Browser-style.</td>
+    <td valign="top"><b>Session restore</b><br>
+    remembers every open file, scroll position, zoom level, and active tab across restarts.</td>
+  </tr>
+  <tr>
+    <td valign="top"><b>Crash recovery</b><br>
+    detects unclean shutdowns and brings back your full workspace on relaunch.</td>
+    <td valign="top"><b>Native PDF annotations</b><br>
+    highlights, underlines, text notes, area selections. Saved as standard PDF markup, no sidecar files.</td>
+  </tr>
+  <tr>
+    <td valign="top"><b>Quick markup</b><br>
+    select some text and press Ctrl+H to highlight it or Ctrl+U to underline it, no need to pick a tool first.</td>
+    <td valign="top"><b>Images</b><br>
+    paste a screenshot or a copied image file with Ctrl+V and the picture follows your cursor until you click the spot you want. The Add image button also lists your latest screenshots, or you can browse for a file, and image files can be dropped straight onto a page. Resize from the corners, turn it with the handle above it, and drag it onto another page. Images are stored inside the PDF, so you can still resize or turn them after reopening. The clipboard list only shows what is on the clipboard right now, not a clipboard manager's history.</td>
+  </tr>
+  <tr>
+    <td valign="top"><b>Search</b><br>
+    Ctrl+F or the magnifier button finds text in the whole document. Enter jumps to the next match, Shift+Enter to the previous one.</td>
+    <td valign="top"><b>Jump to page</b><br>
+    click the page number in the header, type a new one, press Enter or click away.</td>
+  </tr>
+  <tr>
+    <td valign="top"><b>Flattened export</b><br>
+    burns annotations into the page layout for sharing with anyone, regardless of their reader.</td>
+    <td valign="top"><b>Text formatting</b><br>
+    bold, italic, underline and a font picker on text annotations. Full undo/redo for everything.</td>
+  </tr>
+  <tr>
+    <td valign="top"><b>Virtual scroll</b><br>
+    pages load and unload as you scroll. 500-page PDFs stay snappy.</td>
+    <td valign="top"><b>Focal-point zoom</b><br>
+    Ctrl+Scroll and pinch zoom into where your cursor is, not the center of the screen.</td>
+  </tr>
+</table>
 
 ## Getting Started
 
