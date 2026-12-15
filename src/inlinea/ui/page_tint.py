@@ -4,12 +4,17 @@ The tint is painted over pages as they are drawn on screen. It is never
 written to the PDF, so saving and exporting are unaffected.
 """
 
+import logging
 import os
 from functools import lru_cache
 
 import cairo
 import fitz  # PyMuPDF
 from gi.repository import Gio
+
+from inlinea.document.passwords import open_pdf
+
+log = logging.getLogger(__name__)
 
 # (id, menu label, colour). These colour the page itself, so they are fixed
 # rather than taken from the system theme.
@@ -56,7 +61,7 @@ def _photo_rects(path, mtime_ns, size, page_index):
     # mtime_ns and size are only there to expire entries when the file changes.
     # PyMuPDF is used because Poppler's image positions are wrong on rotated
     # and cropped pages.
-    with fitz.open(path) as doc:
+    with open_pdf(path) as doc:
         page = doc[page_index]
         bounds = page.rect
         rects = []
@@ -78,8 +83,8 @@ def photo_rects(uri, page_index):
         path = Gio.File.new_for_uri(uri).get_path()
         stat = os.stat(path)
         return _photo_rects(path, stat.st_mtime_ns, stat.st_size, page_index)
-    except Exception as e:
-        print(f"Could not find images on page {page_index + 1}: {e}")
+    except Exception:
+        log.warning("Could not find images on page %d", page_index + 1, exc_info=True)
         return ()
 
 

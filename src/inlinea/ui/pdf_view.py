@@ -1,15 +1,28 @@
 import gi
 gi.require_version('Gtk', '4.0')
 from gi.repository import Gtk, Adw, GLib, Gdk, GObject, Gio
+import logging
 import os
 import threading
 import bisect
 
-from inlinea.document.loading import load_document
+from inlinea.document.loading import load_document, needs_password
+from inlinea.document import passwords
 from inlinea.document.engine import invalidate_document
 from inlinea.document import working_copy
+from inlinea.document.protection import Permissions, read_permissions
 from inlinea.ui.page_view import PDFPageView
-from inlinea.document.store import AnnotationStore
+from inlinea.document.store import Annotation, AnnotationStore
+from inlinea.utils import images
+from inlinea.ui.password_prompt import PasswordPrompt
+from inlinea.ui.search import DocumentSearch
+
+
+log = logging.getLogger(__name__)
+
+
+class SaveBlocked(Exception):
+    """The document can't be written yet; the message says why."""
 
 
 class PageSlot:
@@ -138,6 +151,7 @@ class PDFView(Gtk.ScrolledWindow):
         self.render_path = file.get_path()
         self.document = None
         self.store = AnnotationStore()
+        self.permissions = Permissions()  # read when the file is loaded
         self.scale = 1.0
         self.min_scale = 0.1
         self.max_scale = 4.0
@@ -198,7 +212,6 @@ class PDFView(Gtk.ScrolledWindow):
         self.current_page_index = 0
         self.page_order = []
         self.saved_page_count = 0
-        self._page_order_dirty = False
         # Undo history for page changes, separate from annotation undo.
         # Each entry is a (page_order, deleted_pages) snapshot.
         self._order_undo = []
@@ -209,6 +222,12 @@ class PDFView(Gtk.ScrolledWindow):
         # Saving rewrites all annotations, so pages can't be changed until
         # the existing ones have been read.
         self.annotations_loaded = False
+        self._annotations_failed = False
+        self._password_prompt = None  # shown while the PDF is locked
+        self.search = DocumentSearch(self)
+        # A pasted picture held by the pointer until it is placed on a page
+        self.pending_image = None
+        self.on_image_refused = None  # called with a message when a paste can't be used
 
         self.sidebar = None
         self.page_tint = 'original'  # display only, never saved to the PDF
@@ -267,24 +286,27 @@ class PDFView(Gtk.ScrolledWindow):
             render_file = Gio.File.new_for_path(self.render_path)
             self.document = load_document(render_file)
 
+            if not self.document and needs_password(render_file):
+                self._show_password_prompt()
+                return
 
             if not self.document:
                 raise Exception("Failed to load PDF via Poppler")
 
+            self.permissions = read_permissions(self.render_path)
+            self.store.read_only = not self.permissions.annotate
+            if not self.permissions.annotate:
+                self.tool_name = None  # chosen before the file was read
+
             self._n_pages = self.document.get_n_pages()
 
-            if self._n_pages > 0:
-                first_page = self.document.get_page(0)
-                self._default_w, self._default_h = first_page.get_size()
-            else:
-                self._default_w, self._default_h = (600, 800)
-
+            # Real sizes for every page: scroll positions, page numbers and
+            # jumps are worked out from them before the pages are loaded
             for i in range(self._n_pages):
-                self.page_slots.append(PageSlot(i, self._default_w, self._default_h))
+                self.page_slots.append(PageSlot(i, *self.document.get_page(i).get_size()))
 
             self.page_order = list(range(self._n_pages))
             self.saved_page_count = self._n_pages
-            self._page_order_dirty = False
 
             self._recompute_page_offsets()
             self._setup_page_box()
@@ -296,12 +318,28 @@ class PDFView(Gtk.ScrolledWindow):
 
             GLib.idle_add(self._fit_to_width)
 
-            GLib.timeout_add(500, self._start_annotation_load, file_path)
+            self._start_annotation_load(file_path)
 
         except Exception as e:
+            log.exception("Failed to load %s", self.file.get_path())
             self.spinner.stop()
             self.spinner_box.set_visible(False)
             self.show_error(f"Failed to load PDF: {e}")
+
+    def _show_password_prompt(self):
+        self.spinner.stop()
+        self.spinner_box.set_visible(False)
+        self._password_prompt = PasswordPrompt(self._unlock)
+        self.overlay.add_overlay(self._password_prompt)
+
+    def _unlock(self, password):
+        if not load_document(Gio.File.new_for_path(self.render_path), password):
+            return False
+        passwords.remember(self.render_path, password)
+        self.overlay.remove_overlay(self._password_prompt)
+        self._password_prompt = None
+        self.load_pdf()
+        return True
 
     def _setup_page_box(self):
         child = self.page_box.get_first_child()
@@ -436,23 +474,33 @@ class PDFView(Gtk.ScrolledWindow):
     # ========== ANNOTATION LOADING ==========
 
     def _start_annotation_load(self, file_path):
-        if not self.get_parent(): return False
         thread = threading.Thread(target=self._load_annotations_thread, args=(file_path,), daemon=True)
         thread.start()
-        return False
 
     def _load_annotations_thread(self, file_path):
+        from inlinea.document.pdf_storage import load_annotations_from_pdf
         try:
-            self.store.load_from_pdf(file_path)
-            GLib.idle_add(self._on_annotations_loaded)
+            loaded = load_annotations_from_pdf(file_path)
         except Exception:
-            pass
+            log.exception("Could not read annotations from %s", file_path)
+            GLib.idle_add(self._on_annotations_failed)
+            return
+        GLib.idle_add(self._on_annotations_loaded, loaded)
 
-    def _on_annotations_loaded(self):
+    def _on_annotations_loaded(self, loaded):
+        self.store.adopt_loaded(loaded)
         self.annotations_loaded = True
         for container in self._active_containers.values():
             if container.is_loaded:
                 container.drawing_area.queue_draw()
+        return False
+
+    def _on_annotations_failed(self):
+        self._annotations_failed = True
+        window = self.get_root()
+        if hasattr(window, 'toast_overlay'):
+            window.toast_overlay.add_toast(Adw.Toast.new(self.save_blocker()))
+        return False
 
     # ========== FIT / ZOOM ==========
 
@@ -492,6 +540,9 @@ class PDFView(Gtk.ScrolledWindow):
         return iter(self._active_containers.values())
 
     def set_tool(self, tool_name):
+        # Tools are chosen window-wide, so ignore them where not allowed
+        if not self.permissions.annotate:
+            tool_name = None
         self.tool_name = tool_name
         for container in self._active_containers.values():
             container.activate_tool(tool_name)
@@ -502,7 +553,59 @@ class PDFView(Gtk.ScrolledWindow):
             if container.page_view:
                 container.page_view.annotate_selection(type)
 
+    # ========== PASTED IMAGES ==========
+
+    def paste_image(self):
+        """Ctrl+V: pick up a picture from the clipboard, if there is one."""
+        if not self.document:
+            return
+
+        def found(pictures):
+            if pictures:
+                self.hold_image(pictures[0])
+
+        images.read_clipboard_pictures(self.get_clipboard(), found)
+
+    def default_image_size(self, pixels, page_number=None):
+        """The size in page units to give a new picture: as it would print at
+        screen resolution, but never more than half the page across."""
+        if page_number is None:
+            page_number = self.page_order[self.current_page_index] if self.page_order else 0
+        page_w, page_h = self.document.get_page(page_number).get_size()
+        w, h = pixels[0] * 0.75, pixels[1] * 0.75
+        shrink = min(1.0, page_w * 0.5 / w, page_h * 0.5 / h)
+        return max(16.0, w * shrink), max(16.0, h * shrink)
+
+    def hold_image(self, picture):
+        """Let a picture follow the pointer until a page is clicked."""
+        if self.store.read_only:
+            if self.on_image_refused:
+                self.on_image_refused("This PDF doesn't allow annotating")
+            return
+        png, px_w, px_h = picture
+        w, h = self.default_image_size((px_w, px_h))
+        held = Annotation.create('image', 0, [(0, 0, w, h)], color=(0, 0, 0, 1))
+        held.image_data = png
+        self.set_tool(None)
+        self.pending_image = held
+        self.set_cursor(Gdk.Cursor.new_from_name("crosshair", None))
+
+    def take_pending_image(self):
+        """The held picture, which is no longer held."""
+        held = self.pending_image
+        self.cancel_image_placement()
+        return held
+
+    def cancel_image_placement(self):
+        self.pending_image = None
+        self.set_cursor(None)
+        for container in self._active_containers.values():
+            if container.page_view:
+                container.page_view.drawing_area.ghost = None
+                container.page_view.drawing_area.queue_draw()
+
     def handle_escape(self):
+        self.cancel_image_placement()
         self.set_tool(None)
         for container in self._active_containers.values():
             if container.drawing_area.selected_annotation:
@@ -524,6 +627,28 @@ class PDFView(Gtk.ScrolledWindow):
                 container.page_view.drawing_area.queue_draw()
         if self.sidebar:
             self.sidebar.set_page_tint(tint_id)
+
+    def redraw_pages(self):
+        for container in self._active_containers.values():
+            if container.page_view:
+                container.page_view.drawing_area.queue_draw()
+
+    def show_area(self, page_num, rect):
+        """Scroll so that (x, y, width, height) on a page is in view."""
+        if page_num not in self.page_order:
+            return
+        index = self.page_order.index(page_num)
+        x, y, w, h = rect
+        vadj = self.vadjustment
+        vadj.set_value(self._page_offsets[index] + (y + h / 2) * self.scale
+                       - vadj.get_page_size() / 2)
+        # Pages are centred, so measure sideways from the page itself
+        container = self._active_containers[page_num]
+        found, bounds = container.compute_bounds(self.overlay)
+        hadj = self.get_hadjustment()
+        if found and hadj.get_upper() > hadj.get_page_size():
+            hadj.set_value(bounds.get_x() + (x + w / 2) * self.scale
+                           - hadj.get_page_size() / 2)
 
     def reload_page(self, page_index: int):
         if page_index in self._active_containers:
@@ -773,6 +898,8 @@ class PDFView(Gtk.ScrolledWindow):
 
         Returns the new undo entry, or None if nothing was recorded.
         """
+        if not self.permissions.pages:
+            return None
         new_order, deleted = list(new_order), list(deleted)
         if new_order == self.page_order and deleted == self.deleted_pages:
             return None
@@ -797,7 +924,7 @@ class PDFView(Gtk.ScrolledWindow):
         self._visible_range = (0, 0)
         self._process_lazy_load()
         self._suppress_scroll = False
-        self._page_order_dirty = self.has_page_changes()
+        self.search.refresh()
         if self.store.on_dirty_changed:
             GLib.idle_add(self.store.on_dirty_changed, self.store.is_dirty)
         self.emit('page-changed', self.current_page_index)
@@ -840,7 +967,8 @@ class PDFView(Gtk.ScrolledWindow):
     # ========== ADD / DELETE PAGES ==========
 
     def can_edit_pages(self):
-        return bool(self.document and self.page_slots and self.annotations_loaded)
+        return bool(self.permissions.pages and self.document and self.page_slots
+                    and self.annotations_loaded)
 
     def page_size_for(self, position):
         """New pages match the previous page, or the next one at the start."""
@@ -965,7 +1093,45 @@ class PDFView(Gtk.ScrolledWindow):
         self._set_page_state(order, deleted, record=False)
         self._sync_sidebar()
 
-    def sync_after_reorder_save(self):
+    # ========== SAVING ==========
+
+    def save_blocker(self):
+        """Why the document can't be written yet, or None if it can.
+
+        Writing before the existing annotations are read would lose them.
+        """
+        if self._password_prompt:
+            return "Enter the PDF's password first"
+        if self.annotations_loaded:
+            return None
+        if self._annotations_failed:
+            return "Couldn't read this file's annotations, so saving is off"
+        return "Still reading annotations. Try again in a moment"
+
+    def is_own_file(self, path):
+        return os.path.realpath(path) == os.path.realpath(self.file.get_path())
+
+    def save(self, target=None):
+        """Write the document to `target`, or over its own file.
+
+        Only saving over its own file marks the document as saved. Raises on
+        failure, leaving the unsaved changes in place.
+        """
+        reason = self.save_blocker()
+        if reason:
+            raise SaveBlocked(reason)
+        for container in self._active_containers.values():
+            if container.page_view:
+                container.page_view.drawing_area.finish_empty_note()
+        target = target or self.file.get_path()
+        in_place = self.is_own_file(target)
+        self.store.save_to_pdf(self.render_path, target,
+                               page_order=self.page_order or None,
+                               mark_saved=in_place)
+        if in_place:
+            self._sync_after_save()
+
+    def _sync_after_save(self):
         """Call after the reordered document was saved over its own file.
 
         The file on disk now holds pages in self.page_order, so every internal
@@ -974,20 +1140,11 @@ class PDFView(Gtk.ScrolledWindow):
         """
         order = self.page_order
         if not order or not self.has_page_changes():
-            self._page_order_dirty = False
             return
 
-        new_index = {orig: i for i, orig in enumerate(order)}
         # Annotations on pages left out of the saved file must go, or they
         # would show up on whichever page now has that index.
-        self.store.annotations = [
-            a for a in self.store.annotations if a.page_index in new_index
-        ]
-        for ann in self.store.annotations:
-            ann.page_index = new_index[ann.page_index]
-        # Undo history references pre-save page indices; drop it.
-        self.store._undo_stack.clear()
-        self.store._redo_stack.clear()
+        self.store.keep_pages({orig: i for i, orig in enumerate(order)})
 
         self.render_path = self.file.get_path()
         uri = self.render_uri
@@ -998,7 +1155,6 @@ class PDFView(Gtk.ScrolledWindow):
         self.page_slots = [PageSlot(i, s.base_w, s.base_h) for i, s in enumerate(self.page_slots)]
         self.page_order = list(range(len(self.page_slots)))
         self.saved_page_count = len(self.page_slots)
-        self._page_order_dirty = False
         self._order_undo.clear()
         self._order_redo.clear()
         self.deleted_pages = []
@@ -1010,6 +1166,8 @@ class PDFView(Gtk.ScrolledWindow):
         self._visible_range = (0, 0)
         self._process_lazy_load()
         self._suppress_scroll = False
+
+        self.search.refresh()  # page numbers changed
 
         if self.sidebar and self.document:
             self.sidebar.load_document(self.document, uri)

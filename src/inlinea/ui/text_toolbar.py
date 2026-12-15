@@ -1,7 +1,12 @@
+import logging
+
 from gi.repository import Gtk, Gdk, GLib, Pango, PangoCairo
 import gi
 gi.require_version('Gtk', '4.0')
 gi.require_version('Pango', '1.0')
+
+
+log = logging.getLogger(__name__)
 
 
 class TextFormattingToolbar(Gtk.Popover):
@@ -93,7 +98,8 @@ class TextFormattingToolbar(Gtk.Popover):
             all_font_names = sorted(
                 list(system_font_names.union(fallback_fonts)))
             return all_font_names if all_font_names else ["Sans"]
-        except Exception as e:
+        except Exception:
+            log.warning("Could not list system fonts", exc_info=True)
             # Pango's default generic fallbacks
             return ["Comfortaa", "cursive", "Cantarell", "Sans", "Serif", "Monospace"]
 

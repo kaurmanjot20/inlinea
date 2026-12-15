@@ -1,5 +1,5 @@
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import List, Optional, Tuple
 
 
@@ -20,6 +20,22 @@ class Annotation:
     bold: bool = False
     italic: bool = False
     underline: bool = False
+
+    # Image-specific properties: a PNG, turned about its centre (degrees clockwise)
+    image_data: bytes = field(default=b"", repr=False)
+    rotation: float = 0.0
+
+    # Where this annotation is in the file; empty for one not yet saved
+    pdf_id: str = ""  # the PDF's /NM name
+    pdf_xref: int = 0
+    pdf_info: Optional[dict] = None  # author and comment from the file
+    original: Optional[tuple] = None  # snapshot() as it is in the file
+
+    def snapshot(self) -> tuple:
+        """The values a save writes, for telling whether any have changed."""
+        return (tuple(tuple(r) for r in self.rects), tuple(self.color), self.content,
+                self.font_size, self.font_family, self.bold, self.italic, self.underline,
+                round(self.rotation, 3))
 
     @classmethod
     def create(cls, type: str, page_index: int, rects: List[Tuple[float, float, float, float]],
@@ -65,7 +81,11 @@ class AnnotationStore:
 
     def __init__(self):
         self.annotations: List[Annotation] = []
+        # Annotations that are in the file, by id, including ones since removed
+        self._in_file = {}
+        self._dirty_before_add = {}
         self._is_dirty: bool = False
+        self.read_only = False  # the PDF does not allow annotating
         self.on_dirty_changed = None  # Callback function(is_dirty: bool)
 
         # Shared Default Colors for new annotations
@@ -88,15 +108,26 @@ class AnnotationStore:
             from gi.repository import GLib
             GLib.idle_add(self.on_dirty_changed, value)
 
-    # ========== PDF I/O ==========
-
-    def load_from_pdf(self, file_path: str):
-        from inlinea.document.pdf_storage import load_annotations_from_pdf
-
-        self.annotations = load_annotations_from_pdf(file_path)
+    def clear_history(self):
         self._undo_stack.clear()
         self._redo_stack.clear()
-        self.is_dirty = False
+
+    # ========== PDF I/O ==========
+
+    def adopt_loaded(self, loaded: List[Annotation]):
+        """Add the file's annotations, keeping any made while it was read."""
+        self._in_file = {a.id: a for a in loaded}
+        self.annotations = list(loaded) + self.annotations
+
+    def keep_pages(self, new_index: dict):
+        """Renumber after pages were moved or removed in the saved file."""
+        self.annotations = [a for a in self.annotations if a.page_index in new_index]
+        # Annotations on removed pages left the file with them
+        self._in_file = {k: a for k, a in self._in_file.items() if a.page_index in new_index}
+        for ann in {id(a): a for a in self.annotations + list(self._in_file.values())}.values():
+            ann.page_index = new_index[ann.page_index]
+        # Undo history refers to the old page numbers
+        self.clear_history()
 
     def save_to_pdf(self, source_path: str, output_path: str, page_order=None,
                     mark_saved: bool = True):
@@ -104,13 +135,24 @@ class AnnotationStore:
         document still counts its changes as unsaved."""
         from inlinea.document.pdf_storage import save_annotations_to_pdf
 
-        save_annotations_to_pdf(source_path, output_path, self.annotations, page_order=page_order)
+        current = {a.id for a in self.annotations}
+        removed = [a for k, a in self._in_file.items() if k not in current]
+        names = save_annotations_to_pdf(source_path, output_path, self.annotations,
+                                        removed=removed, page_order=page_order)
         if mark_saved:
+            for ann in self.annotations:
+                ann.pdf_id = names.get(ann.id, ann.pdf_id)
+                ann.pdf_xref = 0  # a full save renumbers objects; pdf_id stays
+                ann.original = ann.snapshot()
+            self._in_file = {a.id: a for a in self.annotations}
             self.is_dirty = False
 
     # ========== CRUD ==========
 
     def add(self, annotation: Annotation):
+        if self.read_only:
+            return
+        self._dirty_before_add[annotation.id] = self.is_dirty
         self.annotations.append(annotation)
         self.is_dirty = True
         self._undo_stack.append(('add', annotation))
@@ -120,6 +162,8 @@ class AnnotationStore:
         return [a for a in self.annotations if a.page_index == page_index]
 
     def remove(self, annotation_id: str):
+        if self.read_only:
+            return
         removed = None
         new_list = []
         for a in self.annotations:
@@ -139,15 +183,71 @@ class AnnotationStore:
         self._redo_stack.clear()
         self.is_dirty = True
 
+    def move_to_page(self, ann: Annotation, page_index: int, rects) -> Optional[Annotation]:
+        """Put an annotation on another page. It becomes a new annotation, so a
+        save removes the old one from its page and adds this one to the new page."""
+        if self.read_only or ann not in self.annotations:
+            return None
+        moved = replace(ann, id=str(uuid.uuid4()), page_index=page_index, rects=list(rects),
+                        pdf_id="", pdf_xref=0, pdf_info=None, original=None)
+        self._swap(ann, moved)
+        self._undo_stack.append(('transfer', ann, moved))
+        self._redo_stack.clear()
+        self.is_dirty = True
+        return moved
+
+    def _swap(self, old: Annotation, new: Annotation):
+        self.annotations = [new if a is old else a for a in self.annotations]
+
+    def record_rotation(self, annotation_id: str, old_rotation: float):
+        self._undo_stack.append(('rotate', annotation_id, old_rotation))
+        self._redo_stack.clear()
+        self.is_dirty = True
+
     def record_color_change(self, annotation_id: str, old_color: tuple):
         self._undo_stack.append(('color', annotation_id, old_color))
         self._redo_stack.clear()
         self.is_dirty = True
 
-    def record_text_change(self, annotation_id: str, old_content: str):
-        self._undo_stack.append(('text', annotation_id, old_content))
+    def record_text_change(self, annotation_id: str, old_content: str) -> tuple:
+        entry = ('text', annotation_id, old_content)
+        self._undo_stack.append(entry)
         self._redo_stack.clear()
         self.is_dirty = True
+        return entry
+
+    def extend_change(self, entry: tuple) -> bool:
+        """Fold a further edit into `entry`, if it is still the latest one."""
+        if not self._undo_stack or self._undo_stack[-1] is not entry:
+            return False
+        self._redo_stack.clear()
+        self.is_dirty = True
+        return True
+
+    def drop_empty_note(self, ann: Annotation):
+        """Remove a text note that was left without any text."""
+        if ann not in self.annotations:
+            return
+
+        def about_it(entry):
+            return (entry[1] is ann) or entry[1] == ann.id
+
+        history = self._undo_stack + self._redo_stack
+        never_typed = ann.original is None and not any(
+            e[0] == 'text' and about_it(e) for e in history)
+        if not never_typed:
+            self.remove(ann.id)  # it had text, so keep this undoable
+            return
+
+        # As if it had never been added
+        added = next((i for i, e in enumerate(self._undo_stack)
+                      if e[0] == 'add' and about_it(e)), None)
+        nothing_since = added is not None and all(map(about_it, self._undo_stack[added:]))
+        self.annotations = [a for a in self.annotations if a is not ann]
+        self._undo_stack = [e for e in self._undo_stack if not about_it(e)]
+        self._redo_stack = [e for e in self._redo_stack if not about_it(e)]
+        if nothing_since:
+            self.is_dirty = self._dirty_before_add.get(ann.id, True)
 
     def record_style_change(self, annotation_id: str, old_styles: dict):
         self._undo_stack.append(('style', annotation_id, old_styles))
@@ -204,6 +304,21 @@ class AnnotationStore:
                     current_rects = list(ann.rects) if ann.rects else []
                     ann.rects = old_rects
                     self._redo_stack.append(('modify', annotation_id, current_rects))
+                    self.is_dirty = True
+                    return (op, ann)
+        elif op == 'transfer':
+            old, moved = entry[1], entry[2]
+            self._swap(moved, old)
+            self._redo_stack.append(entry)
+            self.is_dirty = True
+            return (op, old)
+        elif op == 'rotate':
+            annotation_id, old_rotation = entry[1], entry[2]
+            for ann in self.annotations:
+                if ann.id == annotation_id:
+                    current_rotation = ann.rotation
+                    ann.rotation = old_rotation
+                    self._redo_stack.append(('rotate', annotation_id, current_rotation))
                     self.is_dirty = True
                     return (op, ann)
         elif op == 'color':
@@ -273,6 +388,21 @@ class AnnotationStore:
                     self._undo_stack.append(('modify', annotation_id, current_rects))
                     self.is_dirty = True
                     return (op, ann)
+        elif op == 'transfer':
+            old, moved = entry[1], entry[2]
+            self._swap(old, moved)
+            self._undo_stack.append(entry)
+            self.is_dirty = True
+            return (op, moved)
+        elif op == 'rotate':
+            annotation_id, new_rotation = entry[1], entry[2]
+            for ann in self.annotations:
+                if ann.id == annotation_id:
+                    current_rotation = ann.rotation
+                    ann.rotation = new_rotation
+                    self._undo_stack.append(('rotate', annotation_id, current_rotation))
+                    self.is_dirty = True
+                    return (op, ann)
         elif op == 'color':
             annotation_id, new_color = entry[1], entry[2]
             for ann in self.annotations:
@@ -320,6 +450,11 @@ class AnnotationStore:
                 continue
 
             if not ann.rects:
+                continue
+            if ann.type == 'image':
+                from inlinea.document.image_render import contains
+                if contains(ann.rects[0], ann.rotation, x, y, tolerance):
+                    return ann
                 continue
             for r in ann.rects:
                 rx, ry, rw, rh = r

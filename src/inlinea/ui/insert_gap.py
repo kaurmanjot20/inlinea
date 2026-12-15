@@ -14,16 +14,21 @@ class ThumbnailInsertGap:
     visible area and the button is hidden when the list scrolls.
     """
 
-    SIZE = 24
+    SIZE = 28
+    LINE = 4  # thick enough to see, and to click
 
     def __init__(self, sidebar, overlay):
         self.sidebar = sidebar
         self.overlay = overlay
         self.position = None
+        self._neighbours = []
 
         self.line = Gtk.Box()
         self.line.add_css_class('insert-page-line')
-        self.line.set_can_target(False)
+        self.line.set_cursor(Gdk.Cursor.new_from_name('pointer'))
+        click = Gtk.GestureClick()
+        click.connect('released', lambda *_args: self._on_clicked(None))
+        self.line.add_controller(click)
 
         self.button = Gtk.Button(icon_name="list-add-symbolic")
         self.button.set_tooltip_text("Insert page here")
@@ -45,8 +50,22 @@ class ThumbnailInsertGap:
         motion.connect('leave', lambda _c: self.hide())
         overlay.add_controller(motion)
 
+    def _mark_neighbours(self, position):
+        """Keep the pages either side of the gap from lighting up."""
+        for cell in self._neighbours:
+            cell.remove_css_class('gap-neighbour')
+        self._neighbours = []
+        if position is None:
+            return
+        for box in self.sidebar._item_boxes:
+            if box._list_item is not None and box._list_item.get_position() in (position - 1, position):
+                cell = box.get_parent()
+                cell.add_css_class('gap-neighbour')
+                self._neighbours.append(cell)
+
     def hide(self):
         self.position = None
+        self._mark_neighbours(None)
         self.line.set_visible(False)
         self.button.set_visible(False)
 
@@ -89,17 +108,18 @@ class ThumbnailInsertGap:
                         continue
                     edge = left + after * width
                     distance = abs(x - edge)
-                    line = (edge - 1, top, 2, height)
+                    line = (edge - self.LINE / 2, top, self.LINE, height)
                 else:
                     edge = top + after * height
                     distance = abs(y - edge)
-                    line = (left, edge - 1, width, 2)
+                    line = (left, edge - self.LINE / 2, width, self.LINE)
                 if distance <= HIT_DISTANCE and (best is None or distance < best[0]):
                     best = (distance, position + after, *line)
         return best[1:] if best else None
 
     def _show(self, position, left, top, width, height):
         self.position = position
+        self._mark_neighbours(position)
         self.line.set_size_request(int(width), int(height))
         self.line.set_margin_start(max(0, int(left)))
         self.line.set_margin_top(max(0, int(top)))

@@ -1,16 +1,25 @@
+import logging
+import os
+
 import gi
 gi.require_version('Gtk', '4.0')
 gi.require_version('Adw', '1')
-from gi.repository import Gtk, Adw, Gio, GLib
+from gi.repository import Gtk, Gdk, Adw, Gio, GLib
 
-from inlinea.ui.pdf_view import PDFView
+from inlinea.ui.add_image_dialog import show_add_image_dialog
+from inlinea.ui.page_indicator import PageIndicator
+from inlinea.ui.pdf_view import PDFView, SaveBlocked
 from inlinea.ui.empty_view import EmptyView
 from inlinea.ui.thumbnail_sidebar import ThumbnailSidebar
 from inlinea.ui.insert_dialog import show_insert_dialog, PasteTextDialog
 from inlinea.document import page_factory
+from inlinea.document.text_render import fit_text_box
 from inlinea.ui.page_tint import TINTS
 from inlinea.window_manager import WindowManager
 from inlinea.session_manager import SessionManager
+
+log = logging.getLogger(__name__)
+
 
 class InlineaWindow(Adw.ApplicationWindow):
     def __init__(self, *args, add_initial_tab=True, **kwargs):
@@ -37,6 +46,7 @@ class InlineaWindow(Adw.ApplicationWindow):
         self.header_bar = Adw.HeaderBar()
         self.toolbar_view.add_top_bar(self.header_bar)
         
+        self.build_search_bar()
         self.file_box = self.build_filebox()
         self.tool_box = self.build_toolbox()
         
@@ -59,13 +69,13 @@ class InlineaWindow(Adw.ApplicationWindow):
 
         title_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
         
-        self.page_label = Gtk.Label(label="Page 0 / 0")
-        self.page_label.set_css_classes(["numeric"])
+        self.page_indicator = PageIndicator()
+        self.page_indicator.connect("page-requested", self._on_page_requested)
         
         self.zoom_label = Gtk.Label(label="100%")
         self.zoom_label.set_css_classes(["numeric"])
         
-        title_box.append(self.page_label)
+        title_box.append(self.page_indicator)
         self.header_separator = Gtk.Separator(orientation=Gtk.Orientation.VERTICAL)
         title_box.append(self.header_separator)
         title_box.append(self.zoom_label)
@@ -79,11 +89,12 @@ class InlineaWindow(Adw.ApplicationWindow):
         self.tab_bar.set_autohide(False)
         self.tab_bar.set_expand_tabs(False)
         self.toolbar_view.add_top_bar(self.tab_bar)
+        self.toolbar_view.add_top_bar(self.search_bar)
         
         self.split_view = Adw.OverlaySplitView()
         self.split_view.set_vexpand(True)
         self.split_view.set_sidebar_width_fraction(0.15)
-        self.split_view.set_min_sidebar_width(150)
+        self.split_view.set_min_sidebar_width(160)
         self.split_view.set_max_sidebar_width(400)
         self.split_view.set_enable_show_gesture(True)
         self.split_view.set_enable_hide_gesture(True)
@@ -96,7 +107,7 @@ class InlineaWindow(Adw.ApplicationWindow):
         lbl.set_vexpand(True)
         lbl.set_valign(Gtk.Align.CENTER)
         self.sidebar_placeholder.append(lbl)
-        self.sidebar_placeholder.set_size_request(200, -1)
+        self.sidebar_placeholder.set_size_request(170, -1)
         
         self.split_view.set_sidebar(self.sidebar_placeholder)
         
@@ -122,6 +133,144 @@ class InlineaWindow(Adw.ApplicationWindow):
         self.setup_actions()
         if add_initial_tab:
             self.add_empty_tab()
+
+    # ========== SEARCH ==========
+
+    def build_search_bar(self):
+        box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        self.search_entry = Gtk.SearchEntry()
+        self.search_entry.set_size_request(280, -1)
+        self.search_count = Gtk.Label()
+        self.search_count.add_css_class("numeric")
+        self.search_count.set_width_chars(12)
+
+        buttons = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
+        buttons.add_css_class("linked")
+        for icon, tooltip, step in (("go-up-symbolic", "Previous match (Shift+Enter)", -1),
+                                    ("go-down-symbolic", "Next match (Enter)", 1)):
+            button = Gtk.Button(icon_name=icon, tooltip_text=tooltip)
+            button.connect("clicked", lambda _b, s=step: self._search_step(s))
+            buttons.append(button)
+
+        for widget in (self.search_entry, self.search_count, buttons):
+            box.append(widget)
+
+        self.search_bar = Gtk.SearchBar(show_close_button=True)
+        self.search_bar.set_child(box)
+        self.search_bar.connect_entry(self.search_entry)
+        self.search_bar.connect("notify::search-mode-enabled", self._on_search_mode_changed)
+        self.search_entry.connect("search-changed", lambda _e: self._run_search())
+        self.search_entry.connect("activate", lambda _e: self._search_step(1))
+        self.search_entry.connect("next-match", lambda _e: self._search_step(1))
+        self.search_entry.connect("previous-match", lambda _e: self._search_step(-1))
+        self.search_entry.connect("stop-search", lambda _e: self.search_bar.set_search_mode(False))
+
+        keys = Gtk.EventControllerKey()
+        keys.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+        keys.connect("key-pressed", self._on_search_key)
+        self.search_entry.add_controller(keys)
+        return self.search_bar
+
+    def _on_search_key(self, _controller, keyval, _keycode, state):
+        if keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter) and state & Gdk.ModifierType.SHIFT_MASK:
+            self._search_step(-1)
+            return True
+        return False
+
+    def build_search_button(self):
+        self.btn_search = Gtk.ToggleButton(icon_name="system-search-symbolic")
+        self.btn_search.set_tooltip_text("Find (Ctrl+F)")
+        self.btn_search.connect("toggled", self._on_search_button_toggled)
+        self.search_bar.connect(
+            "notify::search-mode-enabled",
+            lambda bar, _p: self.btn_search.set_active(bar.get_search_mode()))
+        return self.btn_search
+
+    def _on_search_button_toggled(self, btn):
+        if btn.get_active() == self.search_bar.get_search_mode():
+            return
+        if btn.get_active():
+            self.on_find(None, None)
+            # No document open: nothing to search, so don't stay pressed
+            btn.set_active(self.search_bar.get_search_mode())
+        else:
+            self.search_bar.set_search_mode(False)
+
+    def on_find(self, action, param):
+        view = self.get_active_page()
+        if not isinstance(view, PDFView) or not view.document:
+            return
+        self.search_bar.set_search_mode(True)
+        self.search_entry.grab_focus()
+        self.search_entry.select_region(0, -1)
+        self._run_search()
+
+    def _on_paste_key(self, _controller, keyval, _keycode, state):
+        ctrl = state & Gdk.ModifierType.CONTROL_MASK
+        shift = state & Gdk.ModifierType.SHIFT_MASK
+        # Clipboard managers paste with Ctrl+V, Ctrl+Shift+V or Shift+Insert
+        is_paste = ((ctrl and keyval in (Gdk.KEY_v, Gdk.KEY_V))
+                    or (shift and keyval in (Gdk.KEY_Insert, Gdk.KEY_KP_Insert)))
+        if not is_paste:
+            return False
+        return self._paste_image()
+
+    def _paste_image(self):
+        view = self.get_active_page()
+        if not isinstance(view, PDFView):
+            return False
+        view.on_image_refused = self._toast
+        view.paste_image()
+        return True
+
+    def _toast(self, text):
+        self.toast_overlay.add_toast(Adw.Toast.new(text))
+
+    def _on_add_image_clicked(self, _button):
+        view = self.get_active_page()
+        if isinstance(view, PDFView) and view.document:
+            view.on_image_refused = self._toast
+            show_add_image_dialog(self, view.hold_image, self._toast)
+
+    def on_annotate_selection(self, action, param, kind):
+        """Ctrl+H / Ctrl+U: highlight or underline the selected text."""
+        view = self.get_active_page()
+        if isinstance(view, PDFView) and view.permissions.annotate:
+            view.annotate_selection(kind)
+
+    def _run_search(self):
+        view = self.get_active_page()
+        if not self.search_bar.get_search_mode() or not isinstance(view, PDFView):
+            return
+        view.search.on_changed = lambda: self._show_search_status(view)
+        if view.search.query != self.search_entry.get_text():
+            view.search.start(self.search_entry.get_text())
+        self._show_search_status(view)
+
+    def _search_step(self, step):
+        view = self.get_active_page()
+        if not isinstance(view, PDFView):
+            return
+        if view.search.query != self.search_entry.get_text():
+            self._run_search()  # Enter pressed before the search began
+        else:
+            view.search.move(step)
+
+    def _show_search_status(self, view):
+        if view is self.get_active_page():
+            self.search_count.set_text(view.search.status())
+
+    def _on_search_mode_changed(self, bar, _param):
+        if bar.get_search_mode():
+            return
+        for i in range(self.tab_view.get_n_pages()):
+            view = self.tab_view.get_nth_page(i).get_child()
+            if isinstance(view, PDFView):
+                view.search.clear()
+        self.search_count.set_text("")
+        view = self.get_active_page()
+        if view:
+            view.grab_focus()
 
     def setup_actions(self):
         # Window-wide view state: the toolbar toggles look the same on every tab.
@@ -152,7 +301,7 @@ class InlineaWindow(Adw.ApplicationWindow):
         if app:
             app.set_accels_for_action("win.open_document", ["<Ctrl>o"])
             app.set_accels_for_action("win.undo", ["<Ctrl>z"])
-            app.set_accels_for_action("win.redo", ["<Ctrl>y"])
+            app.set_accels_for_action("win.redo", ["<Ctrl>y", "<Ctrl><Shift>z"])
             app.set_accels_for_action("win.zoom_in", ["<Ctrl>plus", "<Ctrl>equal", "<Ctrl>KP_Add"])
             app.set_accels_for_action("win.zoom_out", ["<Ctrl>minus", "<Ctrl>KP_Subtract"])
             app.set_accels_for_action("win.zoom_reset", ["<Ctrl>0", "<Ctrl>KP_0"])
@@ -184,6 +333,24 @@ class InlineaWindow(Adw.ApplicationWindow):
         app.set_accels_for_action("win.save", ["<Ctrl>s"])
         app.set_accels_for_action("win.save_as", ["<Ctrl><Shift>s"])
         app.set_accels_for_action("win.deselect", ["Escape"])
+
+        action_find = Gio.SimpleAction.new("find", None)
+        action_find.connect("activate", self.on_find)
+        self.add_action(action_find)
+        app.set_accels_for_action("win.find", ["<Ctrl>f"])
+
+        # Not an action shortcut: those run before a text field can take its own
+        # paste. This sees Ctrl+V only when nothing focused has used it.
+        paste_keys = Gtk.EventControllerKey()
+        paste_keys.connect("key-pressed", self._on_paste_key)
+        self.add_controller(paste_keys)
+
+        for name, kind, accel in (("highlight_selection", "highlight", "<Ctrl>h"),
+                                  ("underline_selection", "underline", "<Ctrl>u")):
+            action = Gio.SimpleAction.new(name, None)
+            action.connect("activate", self.on_annotate_selection, kind)
+            self.add_action(action)
+            app.set_accels_for_action(f"win.{name}", [accel])
 
         action_deselect = Gio.SimpleAction.new("deselect", None)
         action_deselect.connect("activate", self.on_deselect)
@@ -247,6 +414,10 @@ class InlineaWindow(Adw.ApplicationWindow):
         self.add_action(action_view_continuous)
 
     def on_deselect(self, action, param):
+        # Escape is a window shortcut, so it reaches here before the search bar
+        if self.search_bar.get_search_mode():
+            self.search_bar.set_search_mode(False)
+            return
         page = self.get_active_page()
         if page:
             if hasattr(page, 'handle_escape'):
@@ -295,13 +466,13 @@ class InlineaWindow(Adw.ApplicationWindow):
         self.btn_select = btn_select
         
         btn_highlight = Gtk.ToggleButton(icon_name="document-edit-symbolic")
-        btn_highlight.set_tooltip_text("Highlight")
+        btn_highlight.set_tooltip_text("Highlight (Ctrl+H)")
         btn_highlight.set_group(btn_select)
         btn_highlight.connect("toggled", self.on_tool_toggled, "highlight")
         self.btn_highlight = btn_highlight
         
         btn_underline = Gtk.ToggleButton(icon_name="format-text-underline-symbolic")
-        btn_underline.set_tooltip_text("Underline")
+        btn_underline.set_tooltip_text("Underline (Ctrl+U)")
         btn_underline.set_group(btn_select)
         btn_underline.connect("toggled", self.on_tool_toggled, "underline")
         self.btn_underline = btn_underline
@@ -323,7 +494,13 @@ class InlineaWindow(Adw.ApplicationWindow):
         box_tools.append(btn_underline)
         box_tools.append(btn_text)
         box_tools.append(btn_area)
-        
+
+        self.btn_add_image = Gtk.Button(icon_name="insert-image-symbolic")
+        self.btn_add_image.set_tooltip_text("Add image (Ctrl+V pastes)")
+        self.btn_add_image.connect("clicked", self._on_add_image_clicked)
+        box_tools.append(self.btn_add_image)
+        box_tools.append(self.build_search_button())
+
         return box_tools
 
     def build_filebox(self):
@@ -343,7 +520,7 @@ class InlineaWindow(Adw.ApplicationWindow):
         btn_save_as.set_action_name("win.save_as")
         
         btn_export = Gtk.Button(icon_name="export-symbolic")
-        btn_export.set_tooltip_text("Export to PDF")
+        btn_export.set_tooltip_text("Export")
         btn_export.set_action_name("win.export")
         
         box_file.append(btn_open)
@@ -477,6 +654,21 @@ class InlineaWindow(Adw.ApplicationWindow):
     def on_new_tab(self, action, param):
         self.add_empty_tab()
 
+    @staticmethod
+    def _show_history_step(view, op, ann):
+        if op in ('text', 'style'):
+            fit_text_box(ann)
+        view.reload_page(ann.page_index)
+        if op == 'transfer':
+            # The picture changed pages, so the selection may be on a copy that is gone
+            for container in view._active_containers.values():
+                container.drawing_area.selected_annotation = None
+            view.redraw_pages()
+        if op == 'text':
+            container = view._active_containers.get(ann.page_index)
+            if container and container.page_view:
+                container.page_view.drawing_area.text_restored(ann)
+
     def on_undo(self, action, param):
         selected = self.tab_view.get_selected_page()
         if not selected:
@@ -485,8 +677,7 @@ class InlineaWindow(Adw.ApplicationWindow):
         if isinstance(view, PDFView):
             result = view.store.undo(set(view.page_order))
             if result:
-                op, ann = result
-                view.reload_page(ann.page_index)
+                self._show_history_step(view, *result)
 
     def on_redo(self, action, param):
         selected = self.tab_view.get_selected_page()
@@ -496,8 +687,7 @@ class InlineaWindow(Adw.ApplicationWindow):
         if isinstance(view, PDFView):
             result = view.store.redo(set(view.page_order))
             if result:
-                op, ann = result
-                view.reload_page(ann.page_index)
+                self._show_history_step(view, *result)
 
 
 
@@ -552,7 +742,7 @@ class InlineaWindow(Adw.ApplicationWindow):
 
     def _make_dirty_callback(self, page, view):
         def on_dirty_changed(is_dirty):
-            self.update_tab_status(page, is_dirty or getattr(view, '_page_order_dirty', False))
+            self.update_tab_status(page, is_dirty or view.has_page_changes())
         return on_dirty_changed
 
     def open_pdf_tab(self, file):
@@ -576,9 +766,12 @@ class InlineaWindow(Adw.ApplicationWindow):
         page.set_icon(None)
 
         pdf_view.store.on_dirty_changed = self._make_dirty_callback(page, pdf_view)
-        pdf_view.connect('document-loaded', self.on_pdf_document_loaded)
+        # document-loaded is connected by _on_page_attached, during append()
 
         self.tab_view.set_selected_page(page)
+        # A locked file is explained once unlocked (on_pdf_document_loaded)
+        if pdf_view.document:
+            self._explain_restrictions(pdf_view)
         SessionManager.get().schedule_save()
 
     @staticmethod
@@ -604,6 +797,7 @@ class InlineaWindow(Adw.ApplicationWindow):
                         lambda _s, page, v=view: v.request_delete_page(page))
         sidebar.connect('restore-page-requested',
                         lambda _s, page, v=view: v.restore_page(page))
+        sidebar.set_pages_allowed(view.permissions.pages)
         sidebar.set_reorder_enabled(self.action_reorder.get_state().get_boolean())
         sidebar.set_page_tint(view.page_tint)
         view.sidebar = sidebar
@@ -622,6 +816,36 @@ class InlineaWindow(Adw.ApplicationWindow):
             self.split_view.set_sidebar(view.sidebar)
             self.split_view.set_show_sidebar(self._sidebar_wanted)
             self._apply_global_view_state(view)
+            self._apply_permissions(view)
+            self._explain_restrictions(view)
+
+    def _apply_permissions(self, view):
+        """Enable only what the current tab's PDF allows (None: everything)."""
+        annotate = view.permissions.annotate if view else True
+        for button, label in ((self.btn_highlight, "Highlight (Ctrl+H)"),
+                              (self.btn_underline, "Underline (Ctrl+U)"),
+                              (self.btn_text, "Add Text"),
+                              (self.btn_area, "Area Highlight")):
+            if not annotate and button.get_active():
+                self.update_ribbon_tool_state(None)
+            button.set_sensitive(annotate)
+            button.set_tooltip_text(
+                label if annotate else "This PDF doesn't allow annotating")
+        self.btn_add_image.set_sensitive(annotate)
+        self.btn_add_image.set_tooltip_text(
+            "Add image (Ctrl+V pastes)" if annotate else "This PDF doesn't allow annotating")
+        self.action_reorder.set_enabled(view.permissions.pages if view else True)
+
+    def _explain_restrictions(self, view):
+        blocked = []
+        if not view.permissions.annotate:
+            blocked.append("annotating")
+        if not view.permissions.pages:
+            blocked.append("changing its pages")
+        if blocked:
+            toast = Adw.Toast.new(f"This PDF doesn't allow {' or '.join(blocked)}")
+            toast.set_timeout(6)
+            self.toast_overlay.add_toast(toast)
 
     def _deferred_sidebar_load(self, view):
         if view.get_parent() and hasattr(view, 'sidebar') and view.sidebar and view.document:
@@ -712,8 +936,8 @@ class InlineaWindow(Adw.ApplicationWindow):
             pages = build(*view.page_size_for(position))
             count = len(pages)
             entry = view.insert_pages(pages, position)
-        except Exception as e:
-            print(f"Insert page failed: {e}")
+        except Exception:
+            log.exception("Insert page failed")
             self.toast_overlay.add_toast(Adw.Toast.new("Could not add the page"))
             return False
         message = "Page added" if count == 1 else f"{count} pages added"
@@ -764,20 +988,23 @@ class InlineaWindow(Adw.ApplicationWindow):
         view = selected_page.get_child()
         if not hasattr(view, 'store') or not hasattr(view, 'file'): return
 
-        self._confirm_page_removal(view, lambda: self._save_in_place(view))
+        self._confirm_page_removal(view, lambda: self._try_save(view))
 
-    def _save_in_place(self, view):
-        page_order = getattr(view, 'page_order', None) or None
+    def _try_save(self, view, path=None):
+        """Save and report the result. Returns False if the save failed."""
+        name = os.path.basename(path) if path else view.file.get_basename()
         try:
-            view._page_order_dirty = False
-            view.store.save_to_pdf(view.render_path, view.file.get_path(), page_order=page_order)
-            view.sync_after_reorder_save()
-            toast = Adw.Toast.new(f"Saved {view.file.get_basename()}")
-            self.toast_overlay.add_toast(toast)
+            view.save(path)
+        except SaveBlocked as e:
+            self.toast_overlay.add_toast(Adw.Toast.new(str(e)))
+            return False
         except Exception:
-            view._page_order_dirty = view.has_page_changes()
-            toast = Adw.Toast.new("Save Failed")
-            self.toast_overlay.add_toast(toast)
+            log.exception("Save failed for %s", name)
+            self.toast_overlay.add_toast(Adw.Toast.new("Save Failed"))
+            return False
+        verb = "Saved" if not path or view.is_own_file(path) else "Saved to"
+        self.toast_overlay.add_toast(Adw.Toast.new(f"{verb} {name}"))
+        return True
 
     def on_save_as(self, action, param):
         selected_page = self.tab_view.get_selected_page()
@@ -796,38 +1023,16 @@ class InlineaWindow(Adw.ApplicationWindow):
         filter_pdf.add_mime_type("application/pdf")
         dialog.add_filter(filter_pdf)
         
-        try:
-            orig_name = view.file.get_basename()
-            suggested = orig_name.replace(".pdf", "") + "_annotated.pdf"
-            dialog.set_current_name(suggested)
-        except Exception:
-            pass
+        orig_name = view.file.get_basename()
+        dialog.set_current_name(orig_name.replace(".pdf", "") + "_annotated.pdf")
         
-        def save_to(file, path, is_overwrite):
-                page_order = getattr(view, 'page_order', None) or None
-                try:
-                    if is_overwrite:
-                        view._page_order_dirty = False
-                    view.store.save_to_pdf(view.render_path, path, page_order=page_order,
-                                           mark_saved=is_overwrite)
-                    if is_overwrite:
-                        view.sync_after_reorder_save()
-                    toast = Adw.Toast.new(f"Saved to {file.get_basename()}")
-                    self.toast_overlay.add_toast(toast)
-                except Exception:
-                    if is_overwrite:
-                        view._page_order_dirty = view.has_page_changes()
-                    toast = Adw.Toast.new("Save Failed")
-                    self.toast_overlay.add_toast(toast)
-
         def on_response(d, response):
             if response == Gtk.ResponseType.ACCEPT:
-                file = d.get_file()
-                path = file.get_path()
-                if path == view.file.get_path():
-                    self._confirm_page_removal(view, lambda: save_to(file, path, True))
+                path = d.get_file().get_path()
+                if view.is_own_file(path):
+                    self._confirm_page_removal(view, lambda: self._try_save(view, path))
                 else:
-                    save_to(file, path, False)
+                    self._try_save(view, path)
             d.destroy()
 
         dialog.connect("response", on_response)
@@ -839,6 +1044,9 @@ class InlineaWindow(Adw.ApplicationWindow):
         page = selected_page
         view = page.get_child()
         if not hasattr(view, 'store'): return
+        if view.save_blocker():
+            self.toast_overlay.add_toast(Adw.Toast.new(view.save_blocker()))
+            return
         
         dialog = Gtk.FileChooserNative(
             title="Export Flattened PDF",
@@ -851,12 +1059,8 @@ class InlineaWindow(Adw.ApplicationWindow):
         filter_pdf.add_mime_type("application/pdf")
         dialog.add_filter(filter_pdf)
         
-        try:
-            orig_name = view.file.get_basename()
-            suggested = orig_name.replace(".pdf", "") + "_flattened.pdf"
-            dialog.set_current_name(suggested)
-        except Exception:
-            pass
+        orig_name = view.file.get_basename()
+        dialog.set_current_name(orig_name.replace(".pdf", "") + "_flattened.pdf")
         
         page_order = getattr(view, 'page_order', None) or None
 
@@ -864,6 +1068,13 @@ class InlineaWindow(Adw.ApplicationWindow):
             if response == Gtk.ResponseType.ACCEPT:
                 file = d.get_file()
                 path = file.get_path()
+
+                # After inserting pages, render_path is a working copy
+                if view.is_own_file(path):
+                    self.toast_overlay.add_toast(Adw.Toast.new(
+                        "Export can't overwrite the open file. Choose another name"))
+                    d.destroy()
+                    return
 
                 from inlinea.document.export import export_flattened_pdf
                 success = export_flattened_pdf(view.render_path, view.store, path, page_order=page_order)
@@ -887,18 +1098,18 @@ class InlineaWindow(Adw.ApplicationWindow):
         action.set_state(GLib.Variant.new_boolean(show))
 
     def on_tab_changed(self, tab_view, param):
+        self.search_bar.set_search_mode(False)  # it belonged to the last tab
         SessionManager.get().schedule_save()
         page = self.tab_view.get_selected_page()
+        selected = page.get_child() if page else None
+        self._apply_permissions(selected if isinstance(selected, PDFView) else None)
         
         if hasattr(self, 'current_view_signals') and self.current_view_signals:
             old_view, handler_ids = self.current_view_signals
             
             for hid in handler_ids:
-                try:
-                    if old_view.handler_is_connected(hid):
-                        old_view.disconnect(hid)
-                except Exception:
-                    pass
+                if old_view.handler_is_connected(hid):
+                    old_view.disconnect(hid)
             self.current_view_signals = None
 
         if not page:
@@ -907,7 +1118,7 @@ class InlineaWindow(Adw.ApplicationWindow):
             
             self.action_toggle_sidebar.set_enabled(False)
                  
-            self.page_label.set_text("")
+            self.page_indicator.clear()
             self.zoom_label.set_text("")
             self.header_separator.set_visible(False)
             return
@@ -945,7 +1156,7 @@ class InlineaWindow(Adw.ApplicationWindow):
             self.split_view.set_show_sidebar(False)
             self.action_toggle_sidebar.set_enabled(False)
             
-            self.page_label.set_text("")
+            self.page_indicator.clear()
             self.zoom_label.set_text("")
             self.header_separator.set_visible(False)
 
@@ -961,13 +1172,21 @@ class InlineaWindow(Adw.ApplicationWindow):
         if active_page and active_page.get_child() == view:
             self.update_header_info(view)
             
+    def _on_page_requested(self, _indicator, page_number):
+        view = self.get_active_page()
+        if not isinstance(view, PDFView) or not view.document:
+            return
+        view.scroll_to_page(page_number - 1)
+        self.on_view_page_changed(view, view.current_page_index)
+        view.grab_focus()
+
     def update_header_info(self, view):
         n_pages = len(view.page_slots) if hasattr(view, 'page_slots') else 0
         if n_pages > 0:
-            self.page_label.set_text(f"Page {view.current_page_index + 1} / {n_pages}")
+            self.page_indicator.set_pages(view.current_page_index + 1, n_pages)
             self.zoom_label.set_text(f"{int(view.scale * 100)}%")
         else:
-            self.page_label.set_text("Loading...")
+            self.page_indicator.set_message("Loading...")
             self.zoom_label.set_text("")
 
     def on_view_dual_toggled(self, action, value):
@@ -1260,8 +1479,6 @@ class InlineaWindow(Adw.ApplicationWindow):
                 always starts closed, so any saved 'sidebar_visible' is ignored.
             toast_overlay: Optional Adw.ToastOverlay to show missing-file toasts.
         """
-        import os
-
         # View modes are window-wide; take them from the tab that was active.
         tabs = window_data.get("tabs", [])
         idx = window_data.get("active_tab_index", 0)
@@ -1407,7 +1624,7 @@ class InlineaWindow(Adw.ApplicationWindow):
             if resp == "discard":
                 if close_app:
                     try: self.disconnect_by_func(self.on_close_request)
-                    except: pass
+                    except TypeError: pass  # already disconnected
                     wm = WindowManager.get()
                     # Save session BEFORE unregistering
                     if len(wm.windows) <= 1:
@@ -1423,14 +1640,11 @@ class InlineaWindow(Adw.ApplicationWindow):
                 failed_pages = []
                 for page in dirty_pages:
                     view = page.get_child()
-                    if hasattr(view, 'store') and hasattr(view, 'file'):
+                    if isinstance(view, PDFView):
                         try:
-                            po = getattr(view, 'page_order', None) or None
-                            view._page_order_dirty = False
-                            view.store.save_to_pdf(view.render_path, view.file.get_path(), page_order=po)
-                            view.sync_after_reorder_save()
+                            view.save()
                         except Exception:
-                            view._page_order_dirty = view.has_page_changes()
+                            log.exception("Save failed for %s", view.file.get_basename())
                             failed_pages.append(page)
 
                 if failed_pages:
@@ -1449,7 +1663,7 @@ class InlineaWindow(Adw.ApplicationWindow):
                         pass
                     else:
                         try: self.disconnect_by_func(self.on_close_request)
-                        except Exception: pass
+                        except TypeError: pass  # already disconnected
                         wm = WindowManager.get()
                         if len(wm.windows) <= 1:
                             SessionManager.get().save_now(clean_exit=True)

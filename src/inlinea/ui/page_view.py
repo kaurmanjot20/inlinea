@@ -1,14 +1,21 @@
+import logging
+
 import cairo
 import gi
 gi.require_version('Gtk', '4.0')
 gi.require_version('Poppler', '0.18')
-from gi.repository import Gtk, Gdk, GLib, Poppler
+from gi.repository import Gtk, Gdk, GLib, GObject, Poppler
 
 from inlinea.document.store import Annotation, AnnotationStore
 from inlinea.ui.text_dialog import TextAnnotationDialog
+from inlinea.document.text_render import fit_text_box
+from inlinea.utils import images
 
 from inlinea.ui.pdf_drawing_area import PDFDrawingArea
 from inlinea.ui.text_toolbar import TextFormattingToolbar
+
+log = logging.getLogger(__name__)
+
 
 class PDFPageView(Gtk.Overlay):
 
@@ -21,6 +28,7 @@ class PDFPageView(Gtk.Overlay):
         self.scale = 1.0
         self.text_mode = False 
         self.current_tool = None 
+        self._pressed_link = None  # opened on release, unless dragged
         
         self.drawing_area = PDFDrawingArea(page, self.scale, store, self.uri, self.page_number)
         self.set_child(self.drawing_area)
@@ -45,6 +53,12 @@ class PDFPageView(Gtk.Overlay):
         self.add_controller(click_gesture)
         
         click_gesture.group(self.resize_gesture)
+
+        # Pictures dragged in from a file manager or another app
+        drop = Gtk.DropTarget.new(GObject.TYPE_NONE, Gdk.DragAction.COPY)
+        drop.set_gtypes([Gdk.FileList, Gdk.Texture])
+        drop.connect("drop", self._on_images_dropped)
+        self.add_controller(drop)
 
         self.setup_popover()
         self.color_popover = None
@@ -129,6 +143,7 @@ class PDFPageView(Gtk.Overlay):
             self.text_toolbar = None
 
     def on_text_updated(self, ann):
+        fit_text_box(ann)
         self.drawing_area.queue_draw()
         self.store.is_dirty = True
 
@@ -180,6 +195,7 @@ class PDFPageView(Gtk.Overlay):
         try:
             text = self.page.get_selected_text(Poppler.SelectionStyle.GLYPH, rect)
         except Exception:
+            log.warning("Could not copy the selected text", exc_info=True)
             return False
         if not text or not text.strip():
             return False
@@ -196,6 +212,15 @@ class PDFPageView(Gtk.Overlay):
         else:
             gesture.set_state(Gtk.EventSequenceState.DENIED)
 
+    def _open_link(self, uri):
+        from inlinea.utils.links import is_safe_url
+        if not is_safe_url(uri):
+            return
+        try:
+            Gtk.UriLauncher.new(uri).launch(self.get_root(), None, None)
+        except Exception:
+            log.warning("Could not open %s", uri, exc_info=True)
+
     def handle_click_logic(self, x, y):
         if hasattr(self.drawing_area, 'pdf_links') and self.drawing_area.pdf_links:
             pdf_x = x / self.scale
@@ -203,26 +228,20 @@ class PDFPageView(Gtk.Overlay):
             for link in self.drawing_area.pdf_links:
                 for r in link['rects']:
                     if r[0] <= pdf_x <= r[0] + r[2] and r[1] <= pdf_y <= r[1] + r[3]:
-                        uri = link['uri']
-                        from inlinea.utils.links import is_safe_url
-                        if is_safe_url(uri):
-                            try:
-                                import gi
-                                gi.require_version('Gtk', '4.0')
-                                from gi.repository import Gtk
-                                launcher = Gtk.UriLauncher.new(uri)
-                                parent = self.get_root() if hasattr(self, 'get_root') else None
-                                launcher.launch(parent, None, None)
-                            except Exception as e:
-                                pass
-                        return
+                        # With a tool chosen, the press belongs to the tool
+                        if self.current_tool in (None, 'select'):
+                            self._pressed_link = link['uri']
+                            return
 
         if self.current_tool == 'text':
             self.create_text_annotation_at_click(x, y)
             return
 
         self.popover.popdown()
-        hit_ann = self.store.find_annotation_at(self.page_number, x/self.scale, y/self.scale)
+        # Moving, editing and deleting all start by selecting an annotation
+        hit_ann = None
+        if not self.store.read_only:
+            hit_ann = self.store.find_annotation_at(self.page_number, x/self.scale, y/self.scale)
         
         if hit_ann:
             prev_selected = self.drawing_area.selected_annotation
@@ -263,12 +282,56 @@ class PDFPageView(Gtk.Overlay):
         if ann and ann.type == 'text':
              self.show_text_toolbar(ann)
 
-    def on_click_pressed(self, gesture, n_press, x, y):
-        # Clear selections on other pages
+    def place_image(self, png, width, height, centre_x, centre_y):
+        """Add a picture, centred here but kept on the page, and select it."""
+        page_w, page_h = self.page.get_size()
+        left = min(max(centre_x - width / 2, 0), max(page_w - width, 0))
+        top = min(max(centre_y - height / 2, 0), max(page_h - height, 0))
+        ann = Annotation.create(type='image', page_index=self.page_number,
+                                rects=[(left, top, width, height)], color=(0, 0, 0, 1))
+        ann.image_data = png
+        self.store.add(ann)
+        self.drawing_area.selected_annotation = ann
+        self.hide_text_toolbar()
+        self.drawing_area.queue_draw()
+        self.drawing_area.grab_focus()
+
+    def _on_images_dropped(self, target, value, x, y):
         pv = self._get_pdf_view()
+        if self.store.read_only or pv is None:
+            return False
+        if isinstance(value, Gdk.FileList):
+            pictures = [images.png_from_file(f) for f in value.get_files()
+                        if images.is_image_file(f)]
+        else:
+            pictures = [images.png_from_texture(value)]
+        pictures = [p for p in pictures if p]
+        for i, (png, px_w, px_h) in enumerate(pictures):
+            width, height = pv.default_image_size((px_w, px_h), self.page_number)
+            offset = i * 20  # several pictures don't land exactly on top of each other
+            self.place_image(png, width, height,
+                             x / self.scale + offset, y / self.scale + offset)
+        return bool(pictures)
+
+    def on_click_pressed(self, gesture, n_press, x, y):
+        pv = self._get_pdf_view()
+        if pv is not None and pv.pending_image is not None:
+            # A picture is waiting to be placed: this click decides where
+            if gesture.get_current_button() == 1:
+                held = pv.take_pending_image()
+                pv.clear_all_selections(except_page_index=self.page_number)
+                width, height = held.rects[0][2:]
+                self.place_image(held.image_data, width, height, x / self.scale, y / self.scale)
+            else:
+                pv.cancel_image_placement()
+            gesture.set_state(Gtk.EventSequenceState.CLAIMED)
+            return
+
+        # Clear selections on other pages
         if pv:
             pv.clear_all_selections(except_page_index=self.page_number)
 
+        self._pressed_link = None
         self.handle_click_logic(x, y)
         
         if n_press == 2:
@@ -288,6 +351,7 @@ class PDFPageView(Gtk.Overlay):
         ann = Annotation.create(type='text', page_index=self.page_number, rects=rects, color=(0,0,0,1))
         ann.content = ""
         ann.style = "standard"
+        fit_text_box(ann)
         
         self.store.add(ann)
         
@@ -341,6 +405,11 @@ class PDFPageView(Gtk.Overlay):
         self.drawing_area.queue_draw()
 
     def on_drag_end(self, gesture, offset_x, offset_y):
+         # Also fires for a plain click, which is when a link should open
+         link, self._pressed_link = self._pressed_link, None
+         if link and offset_x ** 2 + offset_y ** 2 < 5 ** 2:
+             self._open_link(link)
+             return
          if not self.drawing_area.selection_start:
             return
          self.on_drag_update(gesture, offset_x, offset_y)
@@ -430,6 +499,8 @@ class PDFPageView(Gtk.Overlay):
         btn_text = Gtk.Button(icon_name="insert-text-symbolic")
         btn_text.connect("clicked", self.on_text_clicked)
         
+        self._annotate_buttons = (btn_highlight, btn_underline, btn_text)
+
         box.append(btn_copy)
         box.append(btn_highlight)
         box.append(btn_underline)
@@ -531,6 +602,7 @@ class PDFPageView(Gtk.Overlay):
         ann = Annotation.create(type='text', page_index=self.page_number, rects=rects)
         ann.content = ""
         ann.style = "standard"
+        fit_text_box(ann)
         
         self.store.add(ann)
         
@@ -551,11 +623,14 @@ class PDFPageView(Gtk.Overlay):
         ann = Annotation.create(type='text', page_index=self.page_number, rects=rects)
         ann.content = ""
         ann.style = "standard"
+        fit_text_box(ann)
         
         self.store.add(ann)
         
         # Clear selection
         self.drawing_area.selected_region = None
+        # Typing goes to the selected annotation
+        self.drawing_area.selected_annotation = ann
         self.drawing_area.queue_draw()
         self.open_text_editor(ann)
 
@@ -580,6 +655,9 @@ class PDFPageView(Gtk.Overlay):
         rect.width = int(max_x - min_x)
         rect.height = int(max_y - min_y)
         
+        for button in self._annotate_buttons:
+            button.set_sensitive(not self.store.read_only)
+
         self.popover.set_pointing_to(rect)
         self.popover.popup()
 
@@ -609,7 +687,7 @@ class PDFPageView(Gtk.Overlay):
     def annotate_selection(self, type):
         """Annotate the current text selection, if any. Returns True if done."""
         region = self.drawing_area.selected_region
-        if not region or region.num_rectangles() == 0:
+        if self.store.read_only or not region or region.num_rectangles() == 0:
             return False
         self.popover.popdown()
         self.create_annotation_from_selection(type)

@@ -12,25 +12,44 @@ Inlinea is meant to be fast, minimal and just work - open a PDF, highlight stuff
 
 ## What it does
 
-- **Draggable tabs**   
- pull a tab out into its own window, drag it back to merge. Browser-style.
-- **Session restore**   
-remembers every open file, scroll position, zoom level, and active tab across restarts.
-- **Crash recovery**   
-detects unclean shutdowns and brings back your full workspace on relaunch.
-- **Native PDF annotations**   
-highlights, underlines, text notes, area selections. Saved as standard PDF markup, no sidecar files.
-- **Flattened export**   
-burns annotations into the page layout for sharing with anyone, regardless of their reader.
-- **Text formatting**   
-  - bold
-  - italic
-  - underline
-  - font picker on text annotations. Full undo/redo for everything.
-- **Virtual scroll**   
-pages load and unload as you scroll. 500-page PDFs stay snappy.
-- **Focal-point zoom**   
-Ctrl+Scroll and pinch zoom into where your cursor is, not the center of the screen.
+<table width="100%">
+  <tr>
+    <td width="50%" valign="top"><b>Draggable tabs</b><br>
+    pull a tab out into its own window, drag it back to merge. Browser-style.</td>
+    <td width="50%" valign="top"><b>Session restore</b><br>
+    remembers every open file, scroll position, zoom level, and active tab across restarts.</td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top"><b>Crash recovery</b><br>
+    detects unclean shutdowns and brings back your full workspace on relaunch.</td>
+    <td width="50%" valign="top"><b>Native PDF annotations</b><br>
+    highlights, underlines, text notes, area selections. Saved as standard PDF markup, no sidecar files.</td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top"><b>Quick markup</b><br>
+    select text, then Ctrl+H to highlight or Ctrl+U to underline.</td>
+    <td width="50%" valign="top"><b>Images</b><br>
+    paste a screenshot or image file with Ctrl+V, pick a recent screenshot, or drop a file onto a page. Resize, rotate and move them between pages. Stored in the PDF, so still editable later.</td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top"><b>Search</b><br>
+    Ctrl+F finds text in the whole document. Enter for next, Shift+Enter for previous.</td>
+    <td width="50%" valign="top"><b>Jump to page</b><br>
+    click the page number, type a new one, press Enter.</td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top"><b>Flattened export</b><br>
+    burns annotations into the page layout for sharing with anyone, regardless of their reader.</td>
+    <td width="50%" valign="top"><b>Text formatting</b><br>
+    bold, italic, underline and a font picker on text annotations. Full undo/redo for everything.</td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top"><b>Virtual scroll</b><br>
+    pages load and unload as you scroll. 500-page PDFs stay snappy.</td>
+    <td width="50%" valign="top"><b>Focal-point zoom</b><br>
+    Ctrl+Scroll and pinch zoom into where your cursor is, not the center of the screen.</td>
+  </tr>
+</table>
 
 ## Getting Started
 
@@ -63,8 +82,8 @@ sudo apt install \
 git clone https://github.com/kaurmanjot20/inlinea.git
 cd inlinea
 
-# Run directly from source
-python3 -m inlinea
+# Run directly from source (the code is under src/)
+PYTHONPATH=src python3 -m inlinea
 ```
 
 **Arch Linux:**
@@ -74,9 +93,12 @@ sudo pacman -S gtk4 libadwaita python-gobject python-cairo poppler-glib python-p
 git clone https://github.com/kaurmanjot20/inlinea.git
 cd inlinea
 
-# Run directly from source
-python3 -m inlinea
+# Run directly from source (the code is under src/)
+PYTHONPATH=src python3 -m inlinea
 ```
+
+To run `python3 -m inlinea` without `PYTHONPATH`, install the package first with
+`pip install --user -e .`.
 
 ### Working in a virtualenv
 
@@ -109,4 +131,6 @@ All PRs go through review before merging. Please open an issue first if you're p
 
 ## License
 
-MIT - see [LICENSE](LICENSE) for details.
+AGPL-3.0-or-later, see [LICENSE](LICENSE). Earlier versions were MIT, see [NOTICE.md](NOTICE.md).
+
+Inlinea builds on PyMuPDF (AGPL-3.0) and Poppler (GPL), which is why it is released under the AGPL.

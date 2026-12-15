@@ -12,6 +12,8 @@ import tempfile
 import fitz  # PyMuPDF
 from gi.repository import GLib
 
+from inlinea.document import passwords
+
 _own_dirs = set()
 _stale_checked = False
 
@@ -73,12 +75,15 @@ def append_pages(source_path: str, work_path: str, pages: fitz.Document) -> rang
     fd, tmp_path = tempfile.mkstemp(suffix=".pdf", dir=os.path.dirname(work_path))
     os.close(fd)
     try:
-        with fitz.open(source_path) as doc:
+        password = passwords.password_for(source_path)
+        with passwords.open_pdf(source_path) as doc:
             first = len(doc)
             doc.insert_pdf(pages)
             added = range(first, len(doc))
             doc.save(tmp_path, encryption=fitz.PDF_ENCRYPT_KEEP)
         os.replace(tmp_path, work_path)
+        if password is not None:
+            passwords.remember(work_path, password)  # it is encrypted too
     finally:
         if os.path.exists(tmp_path):
             os.unlink(tmp_path)

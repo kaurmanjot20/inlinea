@@ -1,8 +1,11 @@
+import logging
 import re
 from urllib.parse import urlparse
 import gi
 gi.require_version('Poppler', '0.18')
 from gi.repository import Poppler
+
+log = logging.getLogger(__name__)
 
 URL_REGEX = re.compile(r'https?://[^\s<>"]+|mailto:[^\s<>"]+')
 
@@ -14,7 +17,7 @@ def is_safe_url(uri: str) -> bool:
         if parsed.scheme.lower() in ('http', 'https', 'mailto'):
             return True
         return False
-    except Exception:
+    except ValueError:
         return False
 
 def extract_embedded_links(page: Poppler.Page) -> list:
@@ -49,7 +52,7 @@ def extract_embedded_links(page: Poppler.Page) -> list:
                 rects = [(x, y, w, h)]
                 links.append({"uri": uri, "rects": rects})
     except Exception:
-        pass
+        log.warning("Could not read links on a page", exc_info=True)
     return links
 
 def extract_text_links(page: Poppler.Page) -> list:
@@ -108,5 +111,5 @@ def extract_text_links(page: Poppler.Page) -> list:
             links.append({"uri": uri, "rects": rects})
                 
     except Exception:
-        pass
+        log.warning("Could not read links on a page", exc_info=True)
     return links
