@@ -69,8 +69,8 @@
 
 /* Each item wrapper (GtkGridView child node) — the clickable slot */
 .thumbnail-grid > child {
-    border-radius: 10px;
-    padding: 2px;
+    border-radius: 8px;
+    padding: 3px;
     transition: background-color 150ms ease;
 }
 
@@ -80,11 +80,11 @@
 }
 
 .thumbnail-grid > child:selected {
-    background-color: alpha(@accent_bg_color, 0.16);
+    background-color: @accent_bg_color;
 }
 
 .thumbnail-grid > child:selected:hover {
-    background-color: alpha(@accent_bg_color, 0.22);
+    background-color: mix(@accent_bg_color, white, 0.08);
 }
 
 /* The page preview card — white sheet with a soft border and shadow */
@@ -100,10 +100,10 @@
     box-shadow: 0 2px 6px alpha(black, 0.30);
 }
 
-/* Selected page gets an accent ring around the sheet */
+/* The selected card is filled with the accent colour, so the sheet needs no ring */
 .thumbnail-grid > child:selected .thumb-preview {
-    border-color: @accent_bg_color;
-    box-shadow: 0 0 0 2px @accent_bg_color, 0 2px 6px alpha(black, 0.28);
+    border-color: transparent;
+    box-shadow: 0 1px 3px alpha(black, 0.35);
 }
 
 /* Page number label under each thumbnail */
@@ -114,7 +114,7 @@
 }
 
 .thumbnail-grid > child:selected .thumb-number {
-    color: @accent_bg_color;
+    color: @accent_fg_color;
     font-weight: 700;
 }
 

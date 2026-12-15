@@ -93,7 +93,7 @@ class InlineaWindow(Adw.ApplicationWindow):
         self.split_view = Adw.OverlaySplitView()
         self.split_view.set_vexpand(True)
         self.split_view.set_sidebar_width_fraction(0.15)
-        self.split_view.set_min_sidebar_width(150)
+        self.split_view.set_min_sidebar_width(160)
         self.split_view.set_max_sidebar_width(400)
         self.split_view.set_enable_show_gesture(True)
         self.split_view.set_enable_hide_gesture(True)
@@ -106,7 +106,7 @@ class InlineaWindow(Adw.ApplicationWindow):
         lbl.set_vexpand(True)
         lbl.set_valign(Gtk.Align.CENTER)
         self.sidebar_placeholder.append(lbl)
-        self.sidebar_placeholder.set_size_request(200, -1)
+        self.sidebar_placeholder.set_size_request(170, -1)
         
         self.split_view.set_sidebar(self.sidebar_placeholder)
         

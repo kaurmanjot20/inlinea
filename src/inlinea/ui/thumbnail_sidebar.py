@@ -9,6 +9,9 @@ from inlinea.ui.insert_gap import ThumbnailInsertGap
 from inlinea.ui.page_tint import paint_tint, photo_rects, tint_rgb
 import cairo
 
+THUMB_WIDTH = 120  # page preview width, so a thumbnail fills the sidebar
+
+
 class ThumbnailObject(GObject.Object):
     def __init__(self, document, uri, page_number):
         super().__init__()
@@ -20,7 +23,7 @@ class ThumbnailObject(GObject.Object):
         self._render_token = None
         self._draw_area = None
         self._page_w = 0
-        self._thumb_w = 60
+        self._thumb_w = THUMB_WIDTH
 
 class ThumbnailSidebar(Gtk.Box):
     __gsignals__ = {
@@ -36,7 +39,7 @@ class ThumbnailSidebar(Gtk.Box):
 
     def __init__(self):
         super().__init__(orientation=Gtk.Orientation.VERTICAL)
-        self.set_size_request(200, -1)
+        self.set_size_request(170, -1)
         self._programmatic_update = False
         self._render_started = False
         self.document = None
@@ -303,15 +306,15 @@ class ThumbnailSidebar(Gtk.Box):
     # --- Factory Methods ---
 
     def on_setup(self, factory, list_item):
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
-        box.set_margin_top(6)
-        box.set_margin_bottom(6)
-        box.set_margin_start(6)
-        box.set_margin_end(6)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
+        box.set_margin_top(4)
+        box.set_margin_bottom(4)
+        box.set_margin_start(4)
+        box.set_margin_end(4)
         box.add_css_class('thumb-item')
 
         da = Gtk.DrawingArea()
-        da.set_size_request(60, 80)
+        da.set_size_request(THUMB_WIDTH, THUMB_WIDTH * 4 // 3)
         da.set_halign(Gtk.Align.CENTER)
         da.add_css_class('thumb-preview')
 
@@ -331,7 +334,7 @@ class ThumbnailSidebar(Gtk.Box):
         # Wider than the page preview, so the button barely covers it
         preview = Gtk.Overlay()
         holder = Gtk.Box(halign=Gtk.Align.CENTER)
-        holder.set_size_request(110, -1)
+        holder.set_size_request(THUMB_WIDTH + 10, -1)
         da.set_hexpand(True)
         holder.append(da)
         preview.set_child(holder)
@@ -379,7 +382,7 @@ class ThumbnailSidebar(Gtk.Box):
         temp_page = thumbnail_obj.document.get_page(thumbnail_obj.page_number)
         w, h = temp_page.get_size()
         aspect = w / h if h != 0 else 1
-        thumb_w = 60
+        thumb_w = THUMB_WIDTH
         thumb_h = int(thumb_w / aspect)
         da.set_size_request(thumb_w, thumb_h)
 
