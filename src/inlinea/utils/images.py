@@ -10,6 +10,8 @@ from gi.repository import Gdk, GdkPixbuf, Gio, GLib
 
 log = logging.getLogger(__name__)
 
+IMAGE_SUFFIXES = (".png", ".jpg", ".jpeg", ".webp", ".bmp")
+SCREENSHOT_WORDS = ("screenshot", "screen shot", "screen_shot", "capture")
 MAX_SIDE = 2400  # larger pictures are scaled down, to keep the PDF and the page light
 
 
@@ -93,3 +95,48 @@ def read_clipboard_pictures(clipboard: Gdk.Clipboard, done):
         clipboard.read_value_async(Gdk.FileList, GLib.PRIORITY_DEFAULT, None, from_files)
     else:
         clipboard.read_texture_async(None, from_texture)
+
+
+def screenshot_folders():
+    """Where screenshots usually end up (GNOME and KDE use Pictures/Screenshots)."""
+    pictures = (GLib.get_user_special_dir(GLib.UserDirectory.DIRECTORY_PICTURES)
+                or os.path.expanduser("~/Pictures"))
+    desktop = (GLib.get_user_special_dir(GLib.UserDirectory.DIRECTORY_DESKTOP)
+               or os.path.expanduser("~/Desktop"))
+    return [os.path.join(pictures, "Screenshots"), pictures, desktop]
+
+
+def recent_screenshots(count: int, folders=None):
+    """The newest screenshot files, newest first, as [(path, modified time)].
+
+    A folder named Screenshots counts in full; in other folders only files
+    whose names say they are screenshots, so photos aren't picked up.
+    """
+    found = {}
+    for folder in (folders if folders is not None else screenshot_folders()):
+        is_screenshot_folder = os.path.basename(folder).lower() == "screenshots"
+        try:
+            entries = list(os.scandir(folder))
+        except OSError:
+            continue
+        for entry in entries:
+            name = entry.name.lower()
+            if not name.endswith(IMAGE_SUFFIXES) or not entry.is_file():
+                continue
+            if not is_screenshot_folder and not any(w in name for w in SCREENSHOT_WORDS):
+                continue
+            try:
+                found[entry.path] = entry.stat().st_mtime
+            except OSError:
+                continue
+    newest = sorted(found.items(), key=lambda item: item[1], reverse=True)
+    return newest[:count]
+
+
+def thumbnail_texture(path: str, size: int = 240):
+    """A small preview of an image file, or None if it can't be read."""
+    try:
+        pixbuf = GdkPixbuf.Pixbuf.new_from_file_at_scale(path, size, size, True)
+        return Gdk.Texture.new_for_pixbuf(pixbuf)
+    except GLib.Error:
+        return None

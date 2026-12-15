@@ -1,11 +1,15 @@
 """The "Add Image" choice: a picture from the clipboard, or one from a file."""
 
+import time
+
 import gi
 gi.require_version('Gtk', '4.0')
 gi.require_version('Adw', '1')
 from gi.repository import Adw, Gdk, Gio, GLib, Gtk
 
 from inlinea.utils import images
+
+RECENT_SCREENSHOTS = 6  # how many of the newest screenshot files to offer
 
 
 def show_add_image_dialog(parent, on_picture, on_problem):
@@ -27,20 +31,39 @@ def show_add_image_dialog(parent, on_picture, on_problem):
     status = Gtk.Label(label="Looking at the clipboard…", xalign=0)
     status.add_css_class("dim-label")
     box.append(status)
+    clipboard_shelf = _shelf()
+    box.append(clipboard_shelf)
 
-    shelf = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, homogeneous=True,
-                        max_children_per_line=3, min_children_per_line=1,
-                        row_spacing=8, column_spacing=8, visible=False)
-    box.append(shelf)
+    recent_heading = Gtk.Label(label="Recent screenshots", xalign=0)
+    recent_heading.add_css_class("heading")
+    box.append(recent_heading)
+    recent_status = Gtk.Label(xalign=0, wrap=True)
+    recent_status.add_css_class("dim-label")
+    recent_status.set_visible(False)
+    box.append(recent_status)
+    recent_shelf = _shelf()
+    box.append(recent_shelf)
+
+    # Many thumbnails scroll instead of making the dialog taller than the screen
+    scroller = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER,
+                                  propagate_natural_height=True, max_content_height=360)
+    scroller.set_child(box)
 
     browse = Gtk.Button()
     browse.set_child(Adw.ButtonContent(icon_name="document-open-symbolic",
                                        label="Browse files…"))
-    box.append(browse)
 
     def choose(picture):
         dialog.close()
         on_picture(picture)
+
+    def choose_file(path):
+        picture = images.png_from_file(Gio.File.new_for_path(path))
+        if picture:
+            choose(picture)
+        else:
+            dialog.close()
+            on_problem("That file couldn't be read as an image")
 
     def show_clipboard(pictures):
         if state["closed"]:
@@ -49,35 +72,74 @@ def show_add_image_dialog(parent, on_picture, on_problem):
             status.set_text("No image on the clipboard")
             return
         status.set_visible(False)
-        shelf.set_visible(True)
+        clipboard_shelf.set_visible(True)
         for picture in pictures:
-            shelf.append(_thumbnail(picture, choose))
+            texture = Gdk.Texture.new_from_bytes(GLib.Bytes.new(picture[0]))
+            clipboard_shelf.append(
+                _thumbnail(texture, f"{picture[1]} × {picture[2]}", lambda p=picture: choose(p)))
 
-    def open_browser(_button):
-        dialog.close()
-        _browse_files(parent, on_picture, on_problem)
+    def show_screenshots():
+        recent = images.recent_screenshots(RECENT_SCREENSHOTS)
+        if not recent:
+            recent_status.set_text("No screenshots found in your Pictures folder")
+            recent_status.set_visible(True)
+            return
+        recent_shelf.set_visible(True)
+        pending = list(recent)
 
-    browse.connect("clicked", open_browser)
+        def add_next():  # one at a time, so many large files don't freeze the dialog
+            if state["closed"] or not pending:
+                return False
+            path, modified = pending.pop(0)
+            texture = images.thumbnail_texture(path)
+            if texture:
+                recent_shelf.append(
+                    _thumbnail(texture, _ago(modified), lambda p=path: choose_file(p)))
+            return True
+
+        GLib.idle_add(add_next)
+
+    outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+    outer.append(scroller)
+    outer.append(browse)  # stays in view however many thumbnails there are
+
     dialog.connect("response", lambda *_a: state.update(closed=True))
-
-    dialog.set_extra_child(box)
+    dialog.set_extra_child(outer)
     dialog.add_response("cancel", "Cancel")
     # Uses the system accent colour, like the insert-page dialog
     dialog.set_response_appearance("cancel", Adw.ResponseAppearance.SUGGESTED)
     dialog.set_close_response("cancel")
+
+    browse.connect("clicked", lambda _b: (dialog.close(), _browse_files(parent, on_picture, on_problem)))
     dialog.present()
 
     images.read_clipboard_pictures(dialog.get_clipboard(), show_clipboard)
+    show_screenshots()
 
 
-def _thumbnail(picture, on_chosen):
-    png, width, height = picture
-    texture = Gdk.Texture.new_from_bytes(GLib.Bytes.new(png))
+def _shelf():
+    return Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, homogeneous=True,
+                       max_children_per_line=3, min_children_per_line=1,
+                       row_spacing=8, column_spacing=8, visible=False)
+
+
+def _ago(modified: float) -> str:
+    seconds = max(0, time.time() - modified)
+    if seconds < 90:
+        return "just now"
+    if seconds < 3600:
+        return f"{round(seconds / 60)} min ago"
+    if seconds < 86400:
+        return f"{round(seconds / 3600)} h ago"
+    return f"{round(seconds / 86400)} d ago"
+
+
+def _thumbnail(texture, caption_text, on_chosen):
     preview = Gtk.Picture.new_for_paintable(texture)
     preview.set_content_fit(Gtk.ContentFit.CONTAIN)
     preview.set_size_request(120, 90)
 
-    caption = Gtk.Label(label=f"{width} × {height}")
+    caption = Gtk.Label(label=caption_text)
     caption.add_css_class("caption")
     caption.add_css_class("dim-label")
 
@@ -89,7 +151,7 @@ def _thumbnail(picture, on_chosen):
     button.set_child(content)
     button.add_css_class("flat")
     button.set_tooltip_text("Use this image")
-    button.connect("clicked", lambda _b: on_chosen(picture))
+    button.connect("clicked", lambda _b: on_chosen())
     return button
 
 
