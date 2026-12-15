@@ -131,4 +131,6 @@ All PRs go through review before merging. Please open an issue first if you're p
 
 ## License
 
-MIT - see [LICENSE](LICENSE) for details.
+AGPL-3.0-or-later, see [LICENSE](LICENSE). Earlier versions were MIT, see [NOTICE.md](NOTICE.md).
+
+Inlinea builds on PyMuPDF (AGPL-3.0) and Poppler (GPL), which is why it is released under the AGPL.

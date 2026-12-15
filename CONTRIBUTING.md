@@ -81,4 +81,8 @@ All changes must go through a Pull Request. Here is how it works:
 - **Merge Rights:** **External contributors cannot click the "Merge" button themselves.** Once approved, a repository maintainer will merge the PR for you.
 
 
+## License
+
+Inlinea is licensed under AGPL-3.0-or-later. By opening a pull request you agree that your contribution is released under the same license.
+
 Thank you for your interest in making Inlinea better!
