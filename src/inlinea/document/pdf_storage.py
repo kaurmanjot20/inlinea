@@ -4,6 +4,7 @@ import os
 import fitz  # PyMuPDF
 from typing import List, Tuple
 import json
+from inlinea.document import image_render
 from inlinea.document.coordinates import quad_from_view, rect_from_view, to_view
 from inlinea.document.passwords import open_pdf
 from inlinea.document.store import Annotation
@@ -18,9 +19,31 @@ _SUPPORTED_TYPES = {
     fitz.PDF_ANNOT_UNDERLINE: "underline",
     fitz.PDF_ANNOT_SQUARE: "square",
     fitz.PDF_ANNOT_FREE_TEXT: "text",
+    fitz.PDF_ANNOT_STAMP: "image",
 }
 
 _TYPE_TO_FITZ = {v: k for k, v in _SUPPORTED_TYPES.items()}
+
+
+# A stamp is Inlinea's only if it says so here; other apps' stamps are left alone.
+_IMAGE_MARK = "inlinea-image"
+_SOURCE_KEY = "InlineaSrc"  # points at the picture as it was pasted, before turning
+
+
+def _image_meta(annot):
+    """The placement saved with a pasted image, or None for any other stamp."""
+    try:
+        meta = json.loads(annot.info.get("subject", ""))
+    except ValueError:
+        return None
+    if isinstance(meta, dict) and meta.get("kind") == _IMAGE_MARK and len(meta.get("box", ())) == 4:
+        return meta
+    return None
+
+
+def _source_xref(doc, xref: int) -> int:
+    kind, value = doc.xref_get_key(xref, _SOURCE_KEY)
+    return int(value.split()[0]) if kind == "xref" else 0
 
 
 def _annot_type(annot):
@@ -31,6 +54,8 @@ def _annot_type(annot):
     """
     kind = _SUPPORTED_TYPES.get(annot.type[0])
     if kind == "square" and not annot.colors.get("fill"):
+        return None
+    if kind == "image" and not _image_meta(annot):
         return None
     return kind
 
@@ -63,6 +88,8 @@ def _color_from_annot(annot, annot_type: str) -> Tuple[float, float, float, floa
 
 def _annot_rects(page, annot, annot_type: str) -> List[Tuple[float, float, float, float]]:
     """The areas an annotation covers on the page as shown."""
+    if annot_type == "image":  # the box it was placed in, not the turned picture's
+        return [to_view(page, fitz.Rect(_image_meta(annot)["box"]))]
     vertices = annot.vertices if annot_type in ("highlight", "underline") else None
     if not vertices:
         return [to_view(page, annot.rect)]
@@ -119,6 +146,12 @@ def load_annotations_from_pdf(file_path: str) -> List[Annotation]:
                 color=color,
                 content=content,
             )
+            if annot_type == "image":
+                source = _source_xref(doc, annot.xref)
+                if not source:
+                    continue  # nothing to show or edit
+                ann.image_data = doc.xref_stream(source)
+                ann.rotation = _image_meta(annot).get("rotation", 0.0) + page.rotation
             if annot_type == "text":
                 ann.font_size = font_size
                 ann.font_family = font_family
@@ -237,7 +270,10 @@ def _write_page_changes(doc, page, current, removed, names: dict):
             found.remove(entry)
             xref, name = entry[0], entry[1]
             if ann.snapshot() != ann.original:
-                page = _update_annot(doc, page, xref, ann)
+                if ann.type == "image":
+                    xref, name = _replace_image(doc, page, xref, ann), ""
+                else:
+                    page = _update_annot(doc, page, xref, ann)
         else:
             xref, name = _add_annot(page, ann).xref, ""
         # Give it a unique name, so it can be found after objects are renumbered
@@ -307,6 +343,8 @@ def _add_annot(page, ann: Annotation):
         annot = _add_freetext_annot(page, ann, rgb)
     elif ann.type == "square":
         annot = _add_square_annot(page, ann, rgb)
+    elif ann.type == "image":
+        return _add_image_annot(page, ann)
     else:
         raise ValueError(f"Unknown annotation type: {ann.type}")
 
@@ -388,3 +426,42 @@ def _add_square_annot(page, ann: Annotation, rgb: tuple):
     annot.set_info(title=APP_CREATOR)
     annot.update()
     return annot
+
+
+def _add_image_annot(page, ann: Annotation, source_xref: int = 0):
+    """A stamp showing the image as placed, with the original picture kept
+    beside it so that it can be resized and turned again later.
+    """
+    doc = page.parent
+    # Everything below is in the page as stored, which may be turned for display
+    box = rect_from_view(page, ann.rects[0])
+    # The picture keeps the size it has as shown; turning the page turns it too
+    width, height = ann.rects[0][2], ann.rects[0][3]
+    turn = ann.rotation - page.rotation
+    baked, bw, bh = image_render.bake(ann.image_data, width, height, turn)
+    centre = (box.tl + box.br) / 2
+    area = fitz.Rect(centre.x - bw / 2, centre.y - bh / 2,
+                     centre.x + bw / 2, centre.y + bh / 2)
+
+    annot = page.add_stamp_annot(area, stamp=baked)
+    meta = {"kind": _IMAGE_MARK, "box": [round(v, 3) for v in tuple(box)],
+            "rotation": turn}
+    doc.xref_set_key(annot.xref, "T", fitz.get_pdf_str(APP_CREATOR))
+    doc.xref_set_key(annot.xref, "Subj", fitz.get_pdf_str(json.dumps(meta)))
+    doc.xref_set_key(annot.xref, "Contents", fitz.get_pdf_str("Pasted image"))
+
+    if not source_xref:
+        source_xref = doc.get_new_xref()
+        doc.update_object(source_xref, "<<>>")
+        doc.update_stream(source_xref, ann.image_data)
+    doc.xref_set_key(annot.xref, _SOURCE_KEY, f"{source_xref} 0 R")
+    return annot
+
+
+def _replace_image(doc, page, xref: int, ann: Annotation) -> int:
+    """Redraw a moved, resized or turned image. Its stamp shows a picture made
+    for one size and angle, so it is made again; the original stays as it is.
+    """
+    source = _source_xref(doc, xref)
+    page.delete_annot(page.load_annot(xref))
+    return _add_image_annot(page, ann, source).xref

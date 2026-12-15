@@ -21,6 +21,10 @@ class Annotation:
     italic: bool = False
     underline: bool = False
 
+    # Image-specific properties: a PNG, turned about its centre (degrees clockwise)
+    image_data: bytes = field(default=b"", repr=False)
+    rotation: float = 0.0
+
     # Where this annotation is in the file; empty for one not yet saved
     pdf_id: str = ""  # the PDF's /NM name
     pdf_xref: int = 0
@@ -30,7 +34,8 @@ class Annotation:
     def snapshot(self) -> tuple:
         """The values a save writes, for telling whether any have changed."""
         return (tuple(tuple(r) for r in self.rects), tuple(self.color), self.content,
-                self.font_size, self.font_family, self.bold, self.italic, self.underline)
+                self.font_size, self.font_family, self.bold, self.italic, self.underline,
+                round(self.rotation, 3))
 
     @classmethod
     def create(cls, type: str, page_index: int, rects: List[Tuple[float, float, float, float]],
@@ -178,6 +183,11 @@ class AnnotationStore:
         self._redo_stack.clear()
         self.is_dirty = True
 
+    def record_rotation(self, annotation_id: str, old_rotation: float):
+        self._undo_stack.append(('rotate', annotation_id, old_rotation))
+        self._redo_stack.clear()
+        self.is_dirty = True
+
     def record_color_change(self, annotation_id: str, old_color: tuple):
         self._undo_stack.append(('color', annotation_id, old_color))
         self._redo_stack.clear()
@@ -280,6 +290,15 @@ class AnnotationStore:
                     self._redo_stack.append(('modify', annotation_id, current_rects))
                     self.is_dirty = True
                     return (op, ann)
+        elif op == 'rotate':
+            annotation_id, old_rotation = entry[1], entry[2]
+            for ann in self.annotations:
+                if ann.id == annotation_id:
+                    current_rotation = ann.rotation
+                    ann.rotation = old_rotation
+                    self._redo_stack.append(('rotate', annotation_id, current_rotation))
+                    self.is_dirty = True
+                    return (op, ann)
         elif op == 'color':
             annotation_id, old_color = entry[1], entry[2]
             for ann in self.annotations:
@@ -347,6 +366,15 @@ class AnnotationStore:
                     self._undo_stack.append(('modify', annotation_id, current_rects))
                     self.is_dirty = True
                     return (op, ann)
+        elif op == 'rotate':
+            annotation_id, new_rotation = entry[1], entry[2]
+            for ann in self.annotations:
+                if ann.id == annotation_id:
+                    current_rotation = ann.rotation
+                    ann.rotation = new_rotation
+                    self._undo_stack.append(('rotate', annotation_id, current_rotation))
+                    self.is_dirty = True
+                    return (op, ann)
         elif op == 'color':
             annotation_id, new_color = entry[1], entry[2]
             for ann in self.annotations:
@@ -394,6 +422,11 @@ class AnnotationStore:
                 continue
 
             if not ann.rects:
+                continue
+            if ann.type == 'image':
+                from inlinea.document.image_render import contains
+                if contains(ann.rects[0], ann.rotation, x, y, tolerance):
+                    return ann
                 continue
             for r in ann.rects:
                 rx, ry, rw, rh = r

@@ -12,7 +12,8 @@ from inlinea.document.engine import invalidate_document
 from inlinea.document import working_copy
 from inlinea.document.protection import Permissions, read_permissions
 from inlinea.ui.page_view import PDFPageView
-from inlinea.document.store import AnnotationStore
+from inlinea.document.store import Annotation, AnnotationStore
+from inlinea.utils import images
 from inlinea.ui.password_prompt import PasswordPrompt
 from inlinea.ui.search import DocumentSearch
 
@@ -224,6 +225,9 @@ class PDFView(Gtk.ScrolledWindow):
         self._annotations_failed = False
         self._password_prompt = None  # shown while the PDF is locked
         self.search = DocumentSearch(self)
+        # A pasted picture held by the pointer until it is placed on a page
+        self.pending_image = None
+        self.on_image_refused = None  # called with a message when a paste can't be used
 
         self.sidebar = None
         self.page_tint = 'original'  # display only, never saved to the PDF
@@ -549,7 +553,76 @@ class PDFView(Gtk.ScrolledWindow):
             if container.page_view:
                 container.page_view.annotate_selection(type)
 
+    # ========== PASTED IMAGES ==========
+
+    def paste_image(self):
+        """Ctrl+V: pick up a picture from the clipboard, if there is one."""
+        if not self.document:
+            return
+        clipboard = self.get_clipboard()
+        if clipboard.get_formats().contain_gtype(Gdk.FileList):
+            clipboard.read_value_async(
+                Gdk.FileList, GLib.PRIORITY_DEFAULT, None, self._on_clipboard_files)
+        else:
+            clipboard.read_texture_async(None, self._on_clipboard_texture)
+
+    def _on_clipboard_texture(self, clipboard, result):
+        try:
+            texture = clipboard.read_texture_finish(result)
+        except GLib.Error:
+            return  # something other than a picture is on the clipboard
+        if texture:
+            self.hold_image(images.png_from_texture(texture))
+
+    def _on_clipboard_files(self, clipboard, result):
+        try:
+            files = clipboard.read_value_finish(result).get_files()
+        except GLib.Error:
+            return
+        picture = next((images.png_from_file(f) for f in files if images.is_image_file(f)), None)
+        if picture:
+            self.hold_image(picture)
+
+    def default_image_size(self, pixels, page_number=None):
+        """The size in page units to give a new picture: as it would print at
+        screen resolution, but never more than half the page across."""
+        if page_number is None:
+            page_number = self.page_order[self.current_page_index] if self.page_order else 0
+        page_w, page_h = self.document.get_page(page_number).get_size()
+        w, h = pixels[0] * 0.75, pixels[1] * 0.75
+        shrink = min(1.0, page_w * 0.5 / w, page_h * 0.5 / h)
+        return max(16.0, w * shrink), max(16.0, h * shrink)
+
+    def hold_image(self, picture):
+        """Let a picture follow the pointer until a page is clicked."""
+        if self.store.read_only:
+            if self.on_image_refused:
+                self.on_image_refused("This PDF doesn't allow annotating")
+            return
+        png, px_w, px_h = picture
+        w, h = self.default_image_size((px_w, px_h))
+        held = Annotation.create('image', 0, [(0, 0, w, h)], color=(0, 0, 0, 1))
+        held.image_data = png
+        self.set_tool(None)
+        self.pending_image = held
+        self.set_cursor(Gdk.Cursor.new_from_name("crosshair", None))
+
+    def take_pending_image(self):
+        """The held picture, which is no longer held."""
+        held = self.pending_image
+        self.cancel_image_placement()
+        return held
+
+    def cancel_image_placement(self):
+        self.pending_image = None
+        self.set_cursor(None)
+        for container in self._active_containers.values():
+            if container.page_view:
+                container.page_view.drawing_area.ghost = None
+                container.page_view.drawing_area.queue_draw()
+
     def handle_escape(self):
+        self.cancel_image_placement()
         self.set_tool(None)
         for container in self._active_containers.values():
             if container.drawing_area.selected_annotation:

@@ -4,11 +4,12 @@ import cairo
 import gi
 gi.require_version('Gtk', '4.0')
 gi.require_version('Poppler', '0.18')
-from gi.repository import Gtk, Gdk, GLib, Poppler
+from gi.repository import Gtk, Gdk, GLib, GObject, Poppler
 
 from inlinea.document.store import Annotation, AnnotationStore
 from inlinea.ui.text_dialog import TextAnnotationDialog
 from inlinea.document.text_render import fit_text_box
+from inlinea.utils import images
 
 from inlinea.ui.pdf_drawing_area import PDFDrawingArea
 from inlinea.ui.text_toolbar import TextFormattingToolbar
@@ -52,6 +53,12 @@ class PDFPageView(Gtk.Overlay):
         self.add_controller(click_gesture)
         
         click_gesture.group(self.resize_gesture)
+
+        # Pictures dragged in from a file manager or another app
+        drop = Gtk.DropTarget.new(GObject.TYPE_NONE, Gdk.DragAction.COPY)
+        drop.set_gtypes([Gdk.FileList, Gdk.Texture])
+        drop.connect("drop", self._on_images_dropped)
+        self.add_controller(drop)
 
         self.setup_popover()
         self.color_popover = None
@@ -275,9 +282,52 @@ class PDFPageView(Gtk.Overlay):
         if ann and ann.type == 'text':
              self.show_text_toolbar(ann)
 
-    def on_click_pressed(self, gesture, n_press, x, y):
-        # Clear selections on other pages
+    def place_image(self, png, width, height, centre_x, centre_y):
+        """Add a picture, centred here but kept on the page, and select it."""
+        page_w, page_h = self.page.get_size()
+        left = min(max(centre_x - width / 2, 0), max(page_w - width, 0))
+        top = min(max(centre_y - height / 2, 0), max(page_h - height, 0))
+        ann = Annotation.create(type='image', page_index=self.page_number,
+                                rects=[(left, top, width, height)], color=(0, 0, 0, 1))
+        ann.image_data = png
+        self.store.add(ann)
+        self.drawing_area.selected_annotation = ann
+        self.hide_text_toolbar()
+        self.drawing_area.queue_draw()
+        self.drawing_area.grab_focus()
+
+    def _on_images_dropped(self, target, value, x, y):
         pv = self._get_pdf_view()
+        if self.store.read_only or pv is None:
+            return False
+        if isinstance(value, Gdk.FileList):
+            pictures = [images.png_from_file(f) for f in value.get_files()
+                        if images.is_image_file(f)]
+        else:
+            pictures = [images.png_from_texture(value)]
+        pictures = [p for p in pictures if p]
+        for i, (png, px_w, px_h) in enumerate(pictures):
+            width, height = pv.default_image_size((px_w, px_h), self.page_number)
+            offset = i * 20  # several pictures don't land exactly on top of each other
+            self.place_image(png, width, height,
+                             x / self.scale + offset, y / self.scale + offset)
+        return bool(pictures)
+
+    def on_click_pressed(self, gesture, n_press, x, y):
+        pv = self._get_pdf_view()
+        if pv is not None and pv.pending_image is not None:
+            # A picture is waiting to be placed: this click decides where
+            if gesture.get_current_button() == 1:
+                held = pv.take_pending_image()
+                pv.clear_all_selections(except_page_index=self.page_number)
+                width, height = held.rects[0][2:]
+                self.place_image(held.image_data, width, height, x / self.scale, y / self.scale)
+            else:
+                pv.cancel_image_placement()
+            gesture.set_state(Gtk.EventSequenceState.CLAIMED)
+            return
+
+        # Clear selections on other pages
         if pv:
             pv.clear_all_selections(except_page_index=self.page_number)
 

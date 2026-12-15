@@ -1,5 +1,6 @@
 import cairo
 import logging
+import math
 import time
 import gi
 gi.require_version('Gtk', '4.0')
@@ -7,6 +8,7 @@ gi.require_version('Pango', '1.0')
 gi.require_version('PangoCairo', '1.0')
 from gi.repository import Gtk, Gdk, Pango, PangoCairo
 
+from inlinea.document import image_render
 from inlinea.document.engine import dispatch_render_job, RenderContext, RenderPriority
 from inlinea.ui.page_tint import paint_tint, photo_rects, tint_rgb
 from inlinea.document.text_render import draw_text, fit_text_box, measuring_layout, text_layout
@@ -44,6 +46,10 @@ class PDFDrawingArea(Gtk.DrawingArea):
         self._resize_start_pos = None  
         self.handle_radius = 12  
         self._old_rects = None  # Store original rects for undo
+        self._old_rotation = None  # an image's turn before it was dragged
+
+        # Where the pointer is while a pasted image is waiting to be placed
+        self.ghost = None
         
         self.editing_mode = False
         self.cursor_position = 0
@@ -105,7 +111,14 @@ class PDFDrawingArea(Gtk.DrawingArea):
             self.queue_draw()
         return False
 
+    def _pending_image(self):
+        view = self.get_ancestor(Gtk.ScrolledWindow)  # the PDFView
+        return getattr(view, 'pending_image', None)
+
     def _on_motion(self, controller, x, y):
+        if self._pending_image() is not None:
+            self.ghost = (x, y)
+            self.queue_draw()
         if self.pdf_links:
             pdf_x = x / self.context.scale
             pdf_y = y / self.context.scale
@@ -130,6 +143,9 @@ class PDFDrawingArea(Gtk.DrawingArea):
                 self.queue_draw()
 
     def _on_leave(self, controller):
+        if self.ghost is not None:
+            self.ghost = None
+            self.queue_draw()
         if self.hovered_link:
             self.hovered_link = None
             self.set_cursor(None)
@@ -179,7 +195,81 @@ class PDFDrawingArea(Gtk.DrawingArea):
         
         return (start_x, start_y), (end_x, end_y)
 
+    # ---- Pasted images: four corners to resize and a handle above to turn ----
+
+    ROTATE_OFFSET = 28  # how far above the top edge the turn handle sits, in pixels
+    IMAGE_HANDLE_RADIUS = 10
+    MIN_IMAGE_SIZE = 12  # page units
+
+    def image_handles(self, ann):
+        """Where an image's handles are, in widget coordinates, by name."""
+        scale = self.context.scale
+        x, y, w, h = (v * scale for v in ann.rects[0])
+        cx, cy = x + w / 2, y + h / 2
+        offsets = {'nw': (-w / 2, -h / 2), 'ne': (w / 2, -h / 2),
+                   'se': (w / 2, h / 2), 'sw': (-w / 2, h / 2),
+                   'rot': (0, -h / 2 - self.ROTATE_OFFSET)}
+        return {name: image_render.rotate_point(cx + dx, cy + dy, cx, cy, ann.rotation)
+                for name, dx, dy in ((n, *o) for n, o in offsets.items())}
+
+    def _image_handle_at(self, x, y):
+        ann = self.selected_annotation
+        if not ann or ann.type != 'image' or not ann.rects:
+            return None
+        for name, (hx, hy) in self.image_handles(ann).items():
+            if ((x - hx) ** 2 + (y - hy) ** 2) ** 0.5 <= self.IMAGE_HANDLE_RADIUS * 1.5:
+                return name
+        return None
+
+    def _image_drag_begin(self, ann, x, y):
+        name = self._image_handle_at(x, y)
+        scale = self.context.scale
+        if name is None and not image_render.contains(
+                ann.rects[0], ann.rotation, x / scale, y / scale):
+            return False
+        self._resizing_handle = 'move' if name is None else f'img-{name}'
+        self._resize_start_pos = (x, y)
+        self._old_rects = list(ann.rects)
+        self._old_rotation = ann.rotation
+        cursor = {None: 'move', 'rot': 'grabbing'}.get(name, f'{name}-resize')
+        self.set_cursor(Gdk.Cursor.new_from_name(cursor, None))
+        return True
+
+    def _image_drag_update(self, cur_x, cur_y):
+        ann = self.selected_annotation
+        scale = self.context.scale
+        px, py = cur_x / scale, cur_y / scale
+        x, y, w, h = self._old_rects[0]
+        cx, cy = x + w / 2, y + h / 2
+        handle = self._resizing_handle[len('img-'):]
+
+        if handle == 'rot':
+            # Straight above the centre is no turn
+            angle = math.degrees(math.atan2(py - cy, px - cx)) + 90
+            angle = (angle + 180) % 360 - 180
+            nearest = round(angle / 15) * 15
+            ann.rotation = nearest if abs(angle - nearest) < 4 else angle
+            self.queue_draw()
+            return
+
+        # Keep the opposite corner still, and follow the pointer with this one
+        # in the image's own (turned) frame, so the proportions stay
+        sx = 1 if 'e' in handle else -1
+        sy = 1 if 's' in handle else -1
+        turn = self._old_rotation
+        ax, ay = image_render.rotate_point(cx - sx * w / 2, cy - sy * h / 2, cx, cy, turn)
+        lx, ly = image_render.rotate_point(px, py, ax, ay, -turn)
+        factor = max((lx - ax) * sx / w, (ly - ay) * sy / h,
+                     self.MIN_IMAGE_SIZE / min(w, h))
+        new_w, new_h = w * factor, h * factor
+        ncx, ncy = image_render.rotate_point(
+            ax + sx * new_w / 2, ay + sy * new_h / 2, ax, ay, turn)
+        ann.rects = [(ncx - new_w / 2, ncy - new_h / 2, new_w, new_h)]
+        self.queue_draw()
+
     def is_point_on_handle(self, x, y):
+        if self._image_handle_at(x, y):
+            return True
         start, end = self.get_handle_positions()
         if not start:
             return False
@@ -222,6 +312,8 @@ class PDFDrawingArea(Gtk.DrawingArea):
             return False
         
         ann = self.selected_annotation
+        if ann.type == 'image':
+            return self._image_drag_begin(ann, start_x, start_y)
         start_handle, end_handle = self.get_handle_positions()
         threshold = self.handle_radius * 2
 
@@ -381,6 +473,10 @@ class PDFDrawingArea(Gtk.DrawingArea):
             self.queue_draw()
             return
 
+        if self._resizing_handle.startswith('img-'):
+            self._image_drag_update(cur_x, cur_y)
+            return
+
         # HANDLE SQUARE OR TEXT RESIZE
         if self.selected_annotation.type in ('square', 'text'):
              r = self._old_rects[0]
@@ -477,7 +573,11 @@ class PDFDrawingArea(Gtk.DrawingArea):
                 if self.selected_annotation.type == 'text' and self._resizing_handle != 'move':
                     self._refit(self.selected_annotation)
                 self.store.record_modify(self.selected_annotation.id, self._old_rects)
-            
+            if (self._old_rotation is not None
+                    and self.selected_annotation.rotation != self._old_rotation):
+                self.store.record_rotation(self.selected_annotation.id, self._old_rotation)
+
+        self._old_rotation = None
         self._resizing_handle = None
         self._resize_start_pos = None
         self._anchor_pdf = None
@@ -606,6 +706,9 @@ class PDFDrawingArea(Gtk.DrawingArea):
                 elif ann.type == 'text':
                     self.draw_text_annotation(c, ann)
 
+                elif ann.type == 'image':
+                    image_render.draw_image(c, ann)
+
                 elif ann.type == 'square':
                      # Moved to highlight_anns for MULTIPLY blend mode
                      pass
@@ -645,12 +748,32 @@ class PDFDrawingArea(Gtk.DrawingArea):
         if self.selected_annotation:
             self.draw_annotation_selection(c, self.selected_annotation)
             
+        self._draw_pending_image(c)
+
         #  Draw Temp Rect (Area Creation)
         if self.temp_rect:
             x, y, w, h = self.temp_rect
             c.set_source_rgba(1.0, 1.0, 0.0, 0.4) # Yellow guide
             c.rectangle(x, y, w, h)
             c.fill()
+
+    def _draw_pending_image(self, c):
+        """A pasted image, half see-through, held by the pointer until it is placed."""
+        pending = self._pending_image()
+        if pending is None or self.ghost is None:
+            return
+        scale = self.context.scale
+        centre = (self.ghost[0] / scale, self.ghost[1] / scale)
+        c.save()
+        c.scale(scale, scale)
+        image_render.draw_image(c, pending, alpha=0.55, centre=centre)
+        w, h = pending.rects[0][2:]
+        c.set_source_rgba(0.2, 0.6, 1.0, 0.8)
+        c.set_line_width(1 / scale)
+        c.set_dash([4 / scale, 4 / scale], 0)
+        c.rectangle(centre[0] - w / 2, centre[1] - h / 2, w, h)
+        c.stroke()
+        c.restore()
 
     def draw_text_annotation(self, c, ann):
         if not ann.rects:
@@ -999,6 +1122,10 @@ class PDFDrawingArea(Gtk.DrawingArea):
         if not ann.rects:
             return
 
+        if ann.type == 'image':
+            self._draw_image_selection(c, ann)
+            return
+
         if ann.type == 'text':
              if not ann.rects: return
              r = ann.rects[0]
@@ -1117,6 +1244,41 @@ class PDFDrawingArea(Gtk.DrawingArea):
         for r in ann.rects:
              c.rectangle(r[0]*self.context.scale, r[1]*self.context.scale, r[2]*self.context.scale, r[3]*self.context.scale)
              c.fill()
+
+    def _draw_image_selection(self, c, ann):
+        scale = self.context.scale
+        corners = [(px * scale, py * scale)
+                   for px, py in image_render.corners(ann.rects[0], ann.rotation)]
+        blue = (0.2, 0.6, 1.0)
+
+        c.set_line_width(1)
+        c.set_source_rgba(*blue, 0.9)
+        c.move_to(*corners[0])
+        for point in corners[1:]:
+            c.line_to(*point)
+        c.close_path()
+        c.stroke()
+
+        handles = self.image_handles(ann)
+        top_middle = ((corners[0][0] + corners[1][0]) / 2, (corners[0][1] + corners[1][1]) / 2)
+        c.move_to(*top_middle)
+        c.line_to(*handles['rot'])
+        c.stroke()
+
+        r = 5
+        for name in ('nw', 'ne', 'se', 'sw'):
+            hx, hy = handles[name]
+            c.rectangle(hx - r, hy - r, r * 2, r * 2)
+            c.set_source_rgba(1, 1, 1, 1)
+            c.fill_preserve()
+            c.set_source_rgba(*blue, 1.0)
+            c.stroke()
+        hx, hy = handles['rot']
+        c.arc(hx, hy, 6, 0, 2 * math.pi)
+        c.set_source_rgba(1, 1, 1, 1)
+        c.fill_preserve()
+        c.set_source_rgba(*blue, 1.0)
+        c.stroke()
 
     def _on_paste_ready(self, clipboard, result):
         try:

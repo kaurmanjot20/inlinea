@@ -20,6 +20,8 @@ remembers every open file, scroll position, zoom level, and active tab across re
 detects unclean shutdowns and brings back your full workspace on relaunch.
 - **Native PDF annotations**   
 highlights, underlines, text notes, area selections. Saved as standard PDF markup, no sidecar files.
+- **Images**   
+paste a screenshot or a copied image file with Ctrl+V and click where it should go, or drop image files onto a page. Resize from the corners and turn it with the handle above it.
 - **Flattened export**   
 burns annotations into the page layout for sharing with anyone, regardless of their reader.
 - **Text formatting**   

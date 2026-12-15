@@ -204,6 +204,17 @@ class InlineaWindow(Adw.ApplicationWindow):
         self.search_entry.select_region(0, -1)
         self._run_search()
 
+    def _on_paste_key(self, _controller, keyval, _keycode, state):
+        wanted = Gdk.ModifierType.CONTROL_MASK
+        if keyval not in (Gdk.KEY_v, Gdk.KEY_V) or (state & wanted) != wanted:
+            return False
+        view = self.get_active_page()
+        if not isinstance(view, PDFView):
+            return False
+        view.on_image_refused = lambda text: self.toast_overlay.add_toast(Adw.Toast.new(text))
+        view.paste_image()
+        return True
+
     def on_annotate_selection(self, action, param, kind):
         """Ctrl+H / Ctrl+U: highlight or underline the selected text."""
         view = self.get_active_page()
@@ -310,6 +321,12 @@ class InlineaWindow(Adw.ApplicationWindow):
         action_find.connect("activate", self.on_find)
         self.add_action(action_find)
         app.set_accels_for_action("win.find", ["<Ctrl>f"])
+
+        # Not an action shortcut: those run before a text field can take its own
+        # paste. This sees Ctrl+V only when nothing focused has used it.
+        paste_keys = Gtk.EventControllerKey()
+        paste_keys.connect("key-pressed", self._on_paste_key)
+        self.add_controller(paste_keys)
 
         for name, kind, accel in (("highlight_selection", "highlight", "<Ctrl>h"),
                                   ("underline_selection", "underline", "<Ctrl>u")):

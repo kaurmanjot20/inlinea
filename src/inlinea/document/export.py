@@ -9,6 +9,7 @@ import gi
 gi.require_version('Poppler', '0.18')
 from gi.repository import Gio, Poppler
 
+from inlinea.document import image_render
 from inlinea.document.annot_filter import hide_editable_annots
 from inlinea.document.passwords import password_for
 from inlinea.document.protection import protection_of
@@ -107,6 +108,10 @@ def draw_annotations(c, annotations):
         elif ann.type == 'text':
             if not ann.rects: continue
             draw_text(c, ann)
+
+        elif ann.type == 'image':
+            if ann.rects and ann.image_data:
+                image_render.draw_image(c, ann)
 
         elif ann.type == 'square':
             c.set_operator(cairo.OPERATOR_MULTIPLY)
