@@ -520,7 +520,7 @@ class InlineaWindow(Adw.ApplicationWindow):
         btn_save_as.set_action_name("win.save_as")
         
         btn_export = Gtk.Button(icon_name="export-symbolic")
-        btn_export.set_tooltip_text("Export to PDF")
+        btn_export.set_tooltip_text("Export")
         btn_export.set_action_name("win.export")
         
         box_file.append(btn_open)
