@@ -1,11 +1,12 @@
 """Reading pictures from the clipboard and from files, as PNG for the PDF."""
 
 import logging
+import os
 
 import gi
 gi.require_version('Gdk', '4.0')
 gi.require_version('GdkPixbuf', '2.0')
-from gi.repository import Gdk, GdkPixbuf, Gio
+from gi.repository import Gdk, GdkPixbuf, Gio, GLib
 
 log = logging.getLogger(__name__)
 
@@ -45,3 +46,50 @@ def png_from_file(gfile: Gio.File):
     except Exception:
         log.warning("Could not read %s as a picture", gfile.get_path(), exc_info=True)
         return None
+
+
+def read_clipboard_pictures(clipboard: Gdk.Clipboard, done):
+    """Find the pictures on the clipboard, then call done(list of (png, w, h)).
+
+    done gets an empty list if there are none. Only what is on the clipboard
+    now can be read; a clipboard manager's older items are its own.
+    """
+    def finish(pictures):
+        done([p for p in pictures if p])
+
+    def from_text(_clipboard, result):
+        try:
+            text = clipboard.read_text_finish(result)
+        except GLib.Error:
+            return finish([])
+        # Some clipboard managers hand over a copied file as its path or link
+        lines = (text or "").strip().splitlines()
+        line = lines[0].strip().strip('"') if lines else ""
+        if line.startswith("file://"):
+            gfile = Gio.File.new_for_uri(line)
+        elif os.path.isabs(line):
+            gfile = Gio.File.new_for_path(line)
+        else:
+            return finish([])
+        if gfile.query_exists(None) and is_image_file(gfile):
+            return finish([png_from_file(gfile)])
+        finish([])
+
+    def from_texture(_clipboard, result):
+        try:
+            texture = clipboard.read_texture_finish(result)
+        except GLib.Error:
+            return clipboard.read_text_async(None, from_text)
+        finish([png_from_texture(texture)] if texture else [])
+
+    def from_files(_clipboard, result):
+        try:
+            files = clipboard.read_value_finish(result).get_files()
+        except GLib.Error:
+            return finish([])
+        finish([png_from_file(f) for f in files if is_image_file(f)])
+
+    if clipboard.get_formats().contain_gtype(Gdk.FileList):
+        clipboard.read_value_async(Gdk.FileList, GLib.PRIORITY_DEFAULT, None, from_files)
+    else:
+        clipboard.read_texture_async(None, from_texture)

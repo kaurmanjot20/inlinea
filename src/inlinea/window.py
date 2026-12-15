@@ -6,6 +6,7 @@ gi.require_version('Gtk', '4.0')
 gi.require_version('Adw', '1')
 from gi.repository import Gtk, Gdk, Adw, Gio, GLib
 
+from inlinea.ui.add_image_dialog import show_add_image_dialog
 from inlinea.ui.page_indicator import PageIndicator
 from inlinea.ui.pdf_view import PDFView, SaveBlocked
 from inlinea.ui.empty_view import EmptyView
@@ -214,13 +215,22 @@ class InlineaWindow(Adw.ApplicationWindow):
             return False
         return self._paste_image()
 
-    def _paste_image(self, report_empty=False):
+    def _paste_image(self):
         view = self.get_active_page()
         if not isinstance(view, PDFView):
             return False
-        view.on_image_refused = lambda text: self.toast_overlay.add_toast(Adw.Toast.new(text))
-        view.paste_image(report_empty)
+        view.on_image_refused = self._toast
+        view.paste_image()
         return True
+
+    def _toast(self, text):
+        self.toast_overlay.add_toast(Adw.Toast.new(text))
+
+    def _on_add_image_clicked(self, _button):
+        view = self.get_active_page()
+        if isinstance(view, PDFView) and view.document:
+            view.on_image_refused = self._toast
+            show_add_image_dialog(self, view.hold_image, self._toast)
 
     def on_annotate_selection(self, action, param, kind):
         """Ctrl+H / Ctrl+U: highlight or underline the selected text."""
@@ -485,10 +495,10 @@ class InlineaWindow(Adw.ApplicationWindow):
         box_tools.append(btn_text)
         box_tools.append(btn_area)
 
-        self.btn_paste = Gtk.Button(icon_name="edit-paste-symbolic")
-        self.btn_paste.set_tooltip_text("Paste image (Ctrl+V)")
-        self.btn_paste.connect("clicked", lambda _b: self._paste_image(report_empty=True))
-        box_tools.append(self.btn_paste)
+        self.btn_add_image = Gtk.Button(icon_name="insert-image-symbolic")
+        self.btn_add_image.set_tooltip_text("Add image (Ctrl+V pastes)")
+        self.btn_add_image.connect("clicked", self._on_add_image_clicked)
+        box_tools.append(self.btn_add_image)
         box_tools.append(self.build_search_button())
 
         return box_tools
@@ -821,9 +831,9 @@ class InlineaWindow(Adw.ApplicationWindow):
             button.set_sensitive(annotate)
             button.set_tooltip_text(
                 label if annotate else "This PDF doesn't allow annotating")
-        self.btn_paste.set_sensitive(annotate)
-        self.btn_paste.set_tooltip_text(
-            "Paste image (Ctrl+V)" if annotate else "This PDF doesn't allow annotating")
+        self.btn_add_image.set_sensitive(annotate)
+        self.btn_add_image.set_tooltip_text(
+            "Add image (Ctrl+V pastes)" if annotate else "This PDF doesn't allow annotating")
         self.action_reorder.set_enabled(view.permissions.pages if view else True)
 
     def _explain_restrictions(self, view):
