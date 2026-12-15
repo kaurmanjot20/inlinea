@@ -20,6 +20,7 @@ def show_add_image_dialog(parent, on_picture, on_problem):
     """
     dialog = Adw.MessageDialog(transient_for=parent, heading="Add Image",
                                body="Choose where the image comes from.")
+    dialog.set_size_request(420, -1)  # wide enough for three previews to a row
     state = {"closed": False}
 
     box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
@@ -74,9 +75,10 @@ def show_add_image_dialog(parent, on_picture, on_problem):
         status.set_visible(False)
         clipboard_shelf.set_visible(True)
         for picture in pictures:
-            texture = Gdk.Texture.new_from_bytes(GLib.Bytes.new(picture[0]))
-            clipboard_shelf.append(
-                _thumbnail(texture, f"{picture[1]} × {picture[2]}", lambda p=picture: choose(p)))
+            texture = images.thumbnail_texture_from_png(picture[0])
+            if texture:
+                _add_to_shelf(clipboard_shelf, 
+                    _thumbnail(texture, f"{picture[1]} × {picture[2]}", lambda p=picture: choose(p)))
 
     def show_screenshots():
         recent = images.recent_screenshots(RECENT_SCREENSHOTS)
@@ -93,7 +95,7 @@ def show_add_image_dialog(parent, on_picture, on_problem):
             path, modified = pending.pop(0)
             texture = images.thumbnail_texture(path)
             if texture:
-                recent_shelf.append(
+                _add_to_shelf(recent_shelf, 
                     _thumbnail(texture, _ago(modified), lambda p=path: choose_file(p)))
             return True
 
@@ -117,10 +119,20 @@ def show_add_image_dialog(parent, on_picture, on_problem):
     show_screenshots()
 
 
+PER_ROW = 3
+
+
 def _shelf():
-    return Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, homogeneous=True,
-                       max_children_per_line=3, min_children_per_line=1,
-                       row_spacing=8, column_spacing=8, visible=False)
+    """Small previews, three to a row."""
+    grid = Gtk.Grid(column_homogeneous=True, row_spacing=6, column_spacing=6, visible=False)
+    grid.count = 0
+    return grid
+
+
+def _add_to_shelf(shelf, widget):
+    widget.set_halign(Gtk.Align.START)  # a lone preview isn't stretched across the row
+    shelf.attach(widget, shelf.count % PER_ROW, shelf.count // PER_ROW, 1, 1)
+    shelf.count += 1
 
 
 def _ago(modified: float) -> str:
@@ -137,13 +149,13 @@ def _ago(modified: float) -> str:
 def _thumbnail(texture, caption_text, on_chosen):
     preview = Gtk.Picture.new_for_paintable(texture)
     preview.set_content_fit(Gtk.ContentFit.CONTAIN)
-    preview.set_size_request(120, 90)
+    preview.set_size_request(96, 72)
 
     caption = Gtk.Label(label=caption_text)
     caption.add_css_class("caption")
     caption.add_css_class("dim-label")
 
-    content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+    content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
     content.append(preview)
     content.append(caption)
 

@@ -133,10 +133,26 @@ def recent_screenshots(count: int, folders=None):
     return newest[:count]
 
 
-def thumbnail_texture(path: str, size: int = 240):
+def thumbnail_texture(path: str, size: int = 96):
     """A small preview of an image file, or None if it can't be read."""
     try:
         pixbuf = GdkPixbuf.Pixbuf.new_from_file_at_scale(path, size, size, True)
+        return Gdk.Texture.new_for_pixbuf(pixbuf)
+    except GLib.Error:
+        return None
+
+
+def thumbnail_texture_from_png(png: bytes, size: int = 96):
+    """A small preview of PNG data, or None if it can't be read."""
+    try:
+        loader = GdkPixbuf.PixbufLoader.new_with_type("png")
+        loader.write(png)
+        loader.close()
+        pixbuf = loader.get_pixbuf()
+        ratio = min(size / pixbuf.get_width(), size / pixbuf.get_height(), 1.0)
+        pixbuf = pixbuf.scale_simple(max(1, round(pixbuf.get_width() * ratio)),
+                                     max(1, round(pixbuf.get_height() * ratio)),
+                                     GdkPixbuf.InterpType.BILINEAR)
         return Gdk.Texture.new_for_pixbuf(pixbuf)
     except GLib.Error:
         return None
