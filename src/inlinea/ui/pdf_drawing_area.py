@@ -47,6 +47,7 @@ class PDFDrawingArea(Gtk.DrawingArea):
         self.handle_radius = 12  
         self._old_rects = None  # Store original rects for undo
         self._old_rotation = None  # an image's turn before it was dragged
+        self._turn_handle_below = False  # fixed while an image is being turned
 
         # Where the pointer is while a pasted image is waiting to be placed
         self.ghost = None
@@ -201,16 +202,40 @@ class PDFDrawingArea(Gtk.DrawingArea):
     IMAGE_HANDLE_RADIUS = 10
     MIN_IMAGE_SIZE = 12  # page units
 
+    def _turn_handle_spot(self, ann, below):
+        scale = self.context.scale
+        x, y, w, h = (v * scale for v in ann.rects[0])
+        cx, cy = x + w / 2, y + h / 2
+        reach = h / 2 + self.ROTATE_OFFSET
+        return image_render.rotate_point(cx, cy + (reach if below else -reach),
+                                         cx, cy, ann.rotation)
+
+    def _turn_handle_is_below(self, ann):
+        """The turn handle sits above the picture, unless that is off the page
+        (where it can't be seen or grabbed): then it goes on the other side."""
+        if self._resizing_handle == 'img-rot':
+            return self._turn_handle_below  # don't jump while it is being dragged
+        width, height = self.get_width(), self.get_height()
+        margin = self.IMAGE_HANDLE_RADIUS
+
+        def visible(spot):
+            return margin <= spot[0] <= width - margin and margin <= spot[1] <= height - margin
+
+        if not width or not height or visible(self._turn_handle_spot(ann, False)):
+            return False
+        return visible(self._turn_handle_spot(ann, True))
+
     def image_handles(self, ann):
         """Where an image's handles are, in widget coordinates, by name."""
         scale = self.context.scale
         x, y, w, h = (v * scale for v in ann.rects[0])
         cx, cy = x + w / 2, y + h / 2
-        offsets = {'nw': (-w / 2, -h / 2), 'ne': (w / 2, -h / 2),
-                   'se': (w / 2, h / 2), 'sw': (-w / 2, h / 2),
-                   'rot': (0, -h / 2 - self.ROTATE_OFFSET)}
-        return {name: image_render.rotate_point(cx + dx, cy + dy, cx, cy, ann.rotation)
-                for name, dx, dy in ((n, *o) for n, o in offsets.items())}
+        corners = {'nw': (-w / 2, -h / 2), 'ne': (w / 2, -h / 2),
+                   'se': (w / 2, h / 2), 'sw': (-w / 2, h / 2)}
+        handles = {name: image_render.rotate_point(cx + dx, cy + dy, cx, cy, ann.rotation)
+                   for name, (dx, dy) in corners.items()}
+        handles['rot'] = self._turn_handle_spot(ann, self._turn_handle_is_below(ann))
+        return handles
 
     def _image_handle_at(self, x, y):
         ann = self.selected_annotation
@@ -227,6 +252,8 @@ class PDFDrawingArea(Gtk.DrawingArea):
         if name is None and not image_render.contains(
                 ann.rects[0], ann.rotation, x / scale, y / scale):
             return False
+        if name == 'rot':
+            self._turn_handle_below = self._turn_handle_is_below(ann)
         self._resizing_handle = 'move' if name is None else f'img-{name}'
         self._resize_start_pos = (x, y)
         self._old_rects = list(ann.rects)
@@ -244,8 +271,8 @@ class PDFDrawingArea(Gtk.DrawingArea):
         handle = self._resizing_handle[len('img-'):]
 
         if handle == 'rot':
-            # Straight above the centre is no turn
-            angle = math.degrees(math.atan2(py - cy, px - cx)) + 90
+            # With the handle straight above (or below) the centre, there is no turn
+            angle = math.degrees(math.atan2(py - cy, px - cx)) + (-90 if self._turn_handle_below else 90)
             angle = (angle + 180) % 360 - 180
             nearest = round(angle / 15) * 15
             ann.rotation = nearest if abs(angle - nearest) < 4 else angle
@@ -1260,8 +1287,10 @@ class PDFDrawingArea(Gtk.DrawingArea):
         c.stroke()
 
         handles = self.image_handles(ann)
-        top_middle = ((corners[0][0] + corners[1][0]) / 2, (corners[0][1] + corners[1][1]) / 2)
-        c.move_to(*top_middle)
+        edge = (2, 3) if self._turn_handle_is_below(ann) else (0, 1)
+        edge_middle = ((corners[edge[0]][0] + corners[edge[1]][0]) / 2,
+                       (corners[edge[0]][1] + corners[edge[1]][1]) / 2)
+        c.move_to(*edge_middle)
         c.line_to(*handles['rot'])
         c.stroke()
 

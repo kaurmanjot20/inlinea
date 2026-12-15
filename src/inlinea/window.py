@@ -205,8 +205,12 @@ class InlineaWindow(Adw.ApplicationWindow):
         self._run_search()
 
     def _on_paste_key(self, _controller, keyval, _keycode, state):
-        wanted = Gdk.ModifierType.CONTROL_MASK
-        if keyval not in (Gdk.KEY_v, Gdk.KEY_V) or (state & wanted) != wanted:
+        ctrl = state & Gdk.ModifierType.CONTROL_MASK
+        shift = state & Gdk.ModifierType.SHIFT_MASK
+        # Clipboard managers paste with Ctrl+V, Ctrl+Shift+V or Shift+Insert
+        is_paste = ((ctrl and keyval in (Gdk.KEY_v, Gdk.KEY_V))
+                    or (shift and keyval in (Gdk.KEY_Insert, Gdk.KEY_KP_Insert)))
+        if not is_paste:
             return False
         view = self.get_active_page()
         if not isinstance(view, PDFView):

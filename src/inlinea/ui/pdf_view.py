@@ -570,9 +570,31 @@ class PDFView(Gtk.ScrolledWindow):
         try:
             texture = clipboard.read_texture_finish(result)
         except GLib.Error:
-            return  # something other than a picture is on the clipboard
+            # Not picture data. Some clipboard managers hand over a file as text.
+            clipboard.read_text_async(None, self._on_clipboard_text)
+            return
         if texture:
             self.hold_image(images.png_from_texture(texture))
+
+    def _on_clipboard_text(self, clipboard, result):
+        try:
+            text = clipboard.read_text_finish(result)
+        except GLib.Error:
+            return
+        lines = (text or "").strip().splitlines()
+        if not lines:
+            return
+        line = lines[0].strip().strip('"')
+        if line.startswith("file://"):
+            gfile = Gio.File.new_for_uri(line)
+        elif os.path.isabs(line):
+            gfile = Gio.File.new_for_path(line)
+        else:
+            return
+        if gfile.query_exists(None) and images.is_image_file(gfile):
+            picture = images.png_from_file(gfile)
+            if picture:
+                self.hold_image(picture)
 
     def _on_clipboard_files(self, clipboard, result):
         try:
