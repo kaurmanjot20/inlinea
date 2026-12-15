@@ -87,6 +87,21 @@
     background-color: mix(@accent_bg_color, white, 0.08);
 }
 
+/* While the insert "+" shows, the two pages beside it look plain: neither
+   hovered nor selected, so the gap is the only thing that stands out. */
+.thumbnail-grid > child.gap-neighbour,
+.thumbnail-grid > child.gap-neighbour:hover,
+.thumbnail-grid > child.gap-neighbour:selected,
+.thumbnail-grid > child.gap-neighbour:selected:hover {
+    background-color: transparent;
+}
+
+.thumbnail-grid > child.gap-neighbour .thumb-number,
+.thumbnail-grid > child.gap-neighbour:selected .thumb-number {
+    color: alpha(currentColor, 0.55);
+    font-weight: normal;
+}
+
 /* The page preview card — white sheet with a soft border and shadow */
 .thumb-preview {
     background-color: #ffffff;
@@ -104,6 +119,13 @@
 .thumbnail-grid > child:selected .thumb-preview {
     border-color: transparent;
     box-shadow: 0 1px 3px alpha(black, 0.35);
+}
+
+.thumbnail-grid > child.gap-neighbour .thumb-preview,
+.thumbnail-grid > child.gap-neighbour:hover .thumb-preview,
+.thumbnail-grid > child.gap-neighbour:selected .thumb-preview {
+    border: 1px solid alpha(black, 0.18);
+    box-shadow: 0 1px 3px alpha(black, 0.22);
 }
 
 /* Page number label under each thumbnail */

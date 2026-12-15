@@ -21,6 +21,7 @@ class ThumbnailInsertGap:
         self.sidebar = sidebar
         self.overlay = overlay
         self.position = None
+        self._neighbours = []
 
         self.line = Gtk.Box()
         self.line.add_css_class('insert-page-line')
@@ -49,8 +50,22 @@ class ThumbnailInsertGap:
         motion.connect('leave', lambda _c: self.hide())
         overlay.add_controller(motion)
 
+    def _mark_neighbours(self, position):
+        """Keep the pages either side of the gap from lighting up."""
+        for cell in self._neighbours:
+            cell.remove_css_class('gap-neighbour')
+        self._neighbours = []
+        if position is None:
+            return
+        for box in self.sidebar._item_boxes:
+            if box._list_item is not None and box._list_item.get_position() in (position - 1, position):
+                cell = box.get_parent()
+                cell.add_css_class('gap-neighbour')
+                self._neighbours.append(cell)
+
     def hide(self):
         self.position = None
+        self._mark_neighbours(None)
         self.line.set_visible(False)
         self.button.set_visible(False)
 
@@ -104,6 +119,7 @@ class ThumbnailInsertGap:
 
     def _show(self, position, left, top, width, height):
         self.position = position
+        self._mark_neighbours(position)
         self.line.set_size_request(int(width), int(height))
         self.line.set_margin_start(max(0, int(left)))
         self.line.set_margin_top(max(0, int(top)))
