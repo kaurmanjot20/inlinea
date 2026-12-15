@@ -20,8 +20,14 @@ remembers every open file, scroll position, zoom level, and active tab across re
 detects unclean shutdowns and brings back your full workspace on relaunch.
 - **Native PDF annotations**   
 highlights, underlines, text notes, area selections. Saved as standard PDF markup, no sidecar files.
+- **Quick markup**   
+select some text and press Ctrl+H to highlight it or Ctrl+U to underline it, no need to pick a tool first.
 - **Images**   
-paste a screenshot or a copied image file with Ctrl+V and click where it should go, pick one with the Add image button (from the clipboard or a file), or drop image files onto a page. Resize from the corners and turn it with the handle above it.
+paste a screenshot or a copied image file with Ctrl+V and the picture follows your cursor until you click the spot you want. The Add image button also lists your latest screenshots, or you can browse for a file, and image files can be dropped straight onto a page. Resize from the corners, turn it with the handle above it, and drag it onto another page. Images are stored inside the PDF, so you can still resize or turn them after reopening. The clipboard list only shows what is on the clipboard right now, not a clipboard manager's history.
+- **Search**   
+Ctrl+F or the magnifier button finds text in the whole document. Enter jumps to the next match, Shift+Enter to the previous one.
+- **Jump to page**   
+click the page number in the header, type a new one, press Enter or click away.
 - **Flattened export**   
 burns annotations into the page layout for sharing with anyone, regardless of their reader.
 - **Text formatting**   
